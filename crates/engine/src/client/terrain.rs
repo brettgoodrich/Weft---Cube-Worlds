@@ -269,6 +269,7 @@ impl CubeMap for Run<'_> {
 /// depend on it); otherwise lit again.
 fn light_run(
     c: &Content,
+    dim: u32,
     def: &crate::content::DimensionDef,
     cubes: &FxHashMap<IVec3, Arc<Cube>>,
     hi: i32,
@@ -287,7 +288,10 @@ fn light_run(
         map.own.resize_with((top.y - pos.y) as usize, || None);
         map.own.push(Some((pos, cube)));
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
-        if prelit {
+        if def.down.is_some() {
+            lighter.use_gravity(dim);
+            lighter.light_gravity(pos);
+        } else if prelit {
             lighter.light_prelit(pos);
         } else {
             lighter.light_new(pos, open_above);
@@ -889,7 +893,7 @@ impl Terrain {
         let (cubes, hi) = (&self.cubes, self.hi);
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| light_run(c, def, cubes, hi, run))
+                .map(|run| light_run(c, self.dim, def, cubes, hi, run))
                 .collect()
         });
         let mut new = Vec::new();
@@ -902,14 +906,14 @@ impl Terrain {
         let seeds: Vec<(IVec3, u8, u8)> = pool().install(|| {
             new.par_iter()
                 .fold(Vec::new, |mut out, &p| {
-                    crate::world::light::outward(&read, c, def.sky_light, p, &mut out);
+                    crate::world::light::outward(&read, c, def.sky_light, self.dim, p, &mut out);
                     out
                 })
                 .flatten()
                 .collect()
         });
         let mut map = Map(&mut self.cubes);
-        let mut lighter = Lighter::new(&mut map, c, def.sky_light);
+        let mut lighter = Lighter::new(&mut map, c, def.sky_light).with_dim(self.dim);
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
@@ -947,7 +951,7 @@ impl Terrain {
     fn light_sent(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
         let c: &Content = content();
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, sent: pos };
-        let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
+        let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light).with_dim(self.dim);
         lighter.light_prelit(pos);
         let mut changed = std::mem::take(&mut lighter.changed);
         changed.remove(&pos);

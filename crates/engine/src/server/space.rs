@@ -403,10 +403,10 @@ impl Space {
         self.light_dirty.extend(light.changed);
     }
 
-    pub(super) fn relight_at(&mut self, c: &Content, sky_light: bool, pos: IVec3, old: Option<u32>) {
+    pub(super) fn relight_at(&mut self, c: &Content, dim: u32, sky_light: bool, pos: IVec3, old: Option<u32>) {
         let sky = Sky::local(self.finite, sky_light);
         self.light_dirty
-            .extend(light::relight(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old));
+            .extend(light::relight(&mut Cubes(&mut self.cubes), c, sky, dim, &self.body_light, pos, old));
     }
 
     pub(super) fn queue_cell(&mut self, pos: IVec3) {

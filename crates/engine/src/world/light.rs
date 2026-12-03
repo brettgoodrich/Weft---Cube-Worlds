@@ -1,12 +1,12 @@
 //! Flood-fill lighting across cubes. Four 8-bit channels in one u32: sky, then block red, green,
 //! blue. Colored light is just three independent block channels; each block can absorb channels
 //! differently (stained glass). Sky light keeps full strength going straight down through fully
-//! transparent blocks.
+//! transparent blocks, or along a dimension's gravity when that dimension sets one.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 
-use glam::IVec3;
+use glam::{DVec3, IVec3};
 use rustc_hash::FxHashSet;
 
 use super::cube::{Cube, index};
@@ -39,14 +39,79 @@ pub fn step(v: u8, op: u8, down_sky: bool) -> u8 {
 
 /// What of light `v` on channel `c` goes from a block of `from` into its neighbor `to` in
 /// direction `dir` (`DIRS` order), 0 for none. Every path light takes, lighting cubes
-/// together or alone, goes by this and nothing else.
+/// together or alone, goes by this and nothing else. Full sky keeps its strength only straight
+/// down (`dir` 2).
 #[inline]
 pub fn passed(from: &Tight, to: &Tight, dir: usize, v: u8, c: usize) -> u8 {
+    passed_toward(from, to, dir, v, c, 2)
+}
+
+/// `passed` where full sky keeps its strength in direction `down` instead of straight down.
+#[inline]
+pub fn passed_toward(from: &Tight, to: &Tight, dir: usize, v: u8, c: usize, down: usize) -> u8 {
     let op = if c == SKY { to.opacity } else { to.absorb[c - 1] };
     if (op >= 15 && to.opacity >= 15) || !from.lets_into(to, dir) {
         return 0;
     }
-    step(v, op, c == SKY && dir == 2)
+    step(v, op, c == SKY && dir == down)
+}
+
+/// `FACE_DIRS` index of an axis-aligned `dir` (the nearest axis of a pull).
+#[inline]
+pub(crate) fn axis_index(dir: DVec3) -> usize {
+    if dir.x < -0.5 {
+        0
+    } else if dir.x > 0.5 {
+        1
+    } else if dir.y < -0.5 {
+        2
+    } else if dir.y > 0.5 {
+        3
+    } else if dir.z < -0.5 {
+        4
+    } else {
+        5
+    }
+}
+
+/// Up, as a cube step. `Y` when the dimension has no gravity field.
+pub(crate) fn sky_up(c: &Content, dim: u32, cube: IVec3) -> IVec3 {
+    if c.dims.get(dim as usize).is_none_or(|d| d.down.is_none()) {
+        return IVec3::Y;
+    }
+    let center = cube.as_dvec3() * 16.0 + DVec3::splat(8.0);
+    let down = c
+        .gravity_at(dim, center)
+        .and_then(crate::physics::gravity_axis)
+        .unwrap_or(DVec3::NEG_Y);
+    let up = -down;
+    IVec3::new(up.x as i32, up.y as i32, up.z as i32)
+}
+
+/// The cube `pos` has open sky on its `up` side: nothing that way can shade it.
+pub(crate) fn open_sky(def: &crate::content::DimensionDef, pos: IVec3, up: IVec3) -> bool {
+    if up == IVec3::Y {
+        return open_above(def, pos.y);
+    }
+    open_outward(def.sky_cube_y, def.min_cube_y, def.max_cube_y, pos, up)
+}
+
+fn open_outward(sky: i32, min_y: i32, max_y: i32, pos: IVec3, up: IVec3) -> bool {
+    let next = pos + up;
+    let outward = next.x * up.x + next.y * up.y + next.z * up.z;
+    if sky != i32::MAX && outward >= sky {
+        return true;
+    }
+    outward > max_y.max(-min_y)
+}
+
+fn sky_down_index(c: &Content, dim: u32, p: IVec3) -> usize {
+    let at = p.as_dvec3() + DVec3::splat(0.5);
+    let axis = c
+        .gravity_at(dim, at)
+        .and_then(crate::physics::gravity_axis)
+        .unwrap_or(DVec3::NEG_Y);
+    axis_index(axis)
 }
 
 /// The most light at `v` gives a neighbor (`step` into a clear block).
@@ -121,11 +186,14 @@ pub fn relight<M: CubeMap>(
     map: &mut M,
     c: &crate::content::Content,
     sky: Sky,
+    dim: u32,
     glow: &rustc_hash::FxHashMap<IVec3, [u8; 3]>,
     pos: IVec3,
     old: Option<u32>,
 ) -> Vec<IVec3> {
-    let mut lighter = Lighter::new(map, c, !matches!(sky, Sky::Dark)).with_extra(glow);
+    let mut lighter = Lighter::new(map, c, !matches!(sky, Sky::Dark))
+        .with_dim(dim)
+        .with_extra(glow);
     lighter.open_sky = matches!(sky, Sky::Open);
     match old {
         Some(old) => lighter.block_changed(pos, old),
@@ -154,6 +222,11 @@ pub struct Lighter<'a, M: CubeMap> {
     c: &'a Content,
     sky: bool,
     open_sky: bool,
+    dim: u32,
+    /// No gravity field: sky comes from +Y and full sky falls in −Y. The loops stay on that path.
+    straight: bool,
+    /// One down-direction for the cube being lit, when every sample agrees.
+    down_uniform: Option<usize>,
     /// Cubes whose light changed, the caller resends them.
     pub changed: FxHashSet<IVec3>,
     add: VecDeque<(IVec3, u8)>,
@@ -179,6 +252,9 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             c,
             sky,
             open_sky: false,
+            dim: 0,
+            straight: true,
+            down_uniform: None,
             changed: FxHashSet::default(),
             add: VecDeque::new(),
             remove: VecDeque::new(),
@@ -191,6 +267,42 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     pub fn with_extra(mut self, extra: &'a rustc_hash::FxHashMap<IVec3, [u8; 3]>) -> Self {
         self.extra = Some(extra);
         self
+    }
+
+    pub fn with_dim(mut self, dim: u32) -> Self {
+        self.use_gravity(dim);
+        self
+    }
+
+    pub fn use_gravity(&mut self, dim: u32) {
+        self.dim = dim;
+        self.straight = self
+            .c
+            .dims
+            .get(dim as usize)
+            .is_none_or(|d| d.down.is_none());
+    }
+
+    fn gravity_down(&self, p: IVec3) -> usize {
+        if self.straight { 2 } else { sky_down_index(self.c, self.dim, p) }
+    }
+
+    fn down_dir(&self, p: IVec3) -> usize {
+        self.down_uniform.unwrap_or_else(|| self.gravity_down(p))
+    }
+
+    fn uniform_down(&self, cp: IVec3) -> Option<usize> {
+        if self.straight {
+            return Some(2);
+        }
+        let base = cp * 16;
+        let samples =
+            [IVec3::ZERO, IVec3::new(15, 0, 0), IVec3::new(0, 15, 0), IVec3::new(0, 0, 15), IVec3::new(15, 15, 15), IVec3::new(8, 8, 8)];
+        let first = self.gravity_down(base + samples[0]);
+        samples[1..]
+            .iter()
+            .all(|o| self.gravity_down(base + *o) == first)
+            .then_some(first)
     }
 
     #[inline]
@@ -254,6 +366,9 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     #[inline]
     fn emit(&self, p: IVec3, state: Tight, c: usize) -> u8 {
         if c == SKY {
+            if !self.straight {
+                return self.sky_from_gravity(p, state);
+            }
             if self.open_sky && p.y & 15 == 15 && self.lookup((p + IVec3::Y) >> 4).is_none() {
                 return passed(self.tight(crate::content::AIR), &state, 2, SKY_FULL, SKY);
             }
@@ -277,7 +392,8 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             for (d, dir) in DIRS.iter().enumerate() {
                 let n = p + *dir;
                 let Some((state, light)) = self.read(n) else { continue };
-                let nv = passed(&from, &state, d, v, c);
+                let nv =
+                    if self.straight { passed(&from, &state, d, v, c) } else { passed_toward(&from, &state, d, v, c, self.down_dir(p)) };
                 if nv > ch(light, c) && self.put(n, c, nv) {
                     self.add.push_back((n, nv));
                     steps += 1;
@@ -295,7 +411,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 if nl == 0 {
                     continue;
                 }
-                let derived = nl <= reach(v, c == SKY && d == 2);
+                let derived = nl <= reach(v, c == SKY && if self.straight { d == 2 } else { d == self.down_dir(p) });
                 if derived {
                     let (state, _) = self.read(n).unwrap();
                     let e = self.emit(n, state, c);
@@ -313,6 +429,144 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
     fn channels(&self) -> &'static [usize] {
         if self.sky { &[0, 1, 2, 3] } else { &[1, 2, 3] }
+    }
+
+    /// Sky entering `p` from its up side when that side is an unloaded open face.
+    fn sky_from_gravity(&self, p: IVec3, state: Tight) -> u8 {
+        let down = self.down_dir(p);
+        let up = DIRS[down ^ 1];
+        let n = p + up;
+        if (n >> 4) == (p >> 4) || self.lookup(n >> 4).is_some() || !open_sky(&self.c.dims[self.dim as usize], p >> 4, up) {
+            return 0;
+        }
+        passed_toward(self.tight(crate::content::AIR), &state, down, SKY_FULL, SKY, down)
+    }
+
+    /// The cell on face `dir` (`DIRS`) at the corner (`a`, `b`).
+    fn face_cell(dir: usize, a: i32, b: i32) -> IVec3 {
+        match dir {
+            0 => IVec3::new(0, a, b),
+            1 => IVec3::new(15, a, b),
+            2 => IVec3::new(a, 0, b),
+            3 => IVec3::new(a, 15, b),
+            4 => IVec3::new(a, b, 0),
+            _ => IVec3::new(a, b, 15),
+        }
+    }
+
+    fn seed_sky_face(&mut self, cp: IVec3, base: IVec3, down: usize) {
+        let up_i = down ^ 1;
+        let up = DIRS[up_i];
+        let open = self.lookup(cp + up).is_none() && open_sky(&self.c.dims[self.dim as usize], cp, up);
+        for a in 0..16 {
+            for b in 0..16 {
+                let local = Self::face_cell(up_i, a, b);
+                let p = base + local;
+                let (from, v) = if let Some(nc) = self.lookup(cp + up) {
+                    let q = (local + up) & 15;
+                    let i = index(q.x as usize, q.y as usize, q.z as usize);
+                    (nc.light_material(self.c, i), ch(nc.light(i), SKY))
+                } else if open {
+                    (self.c.tight[0], SKY_FULL)
+                } else {
+                    continue;
+                };
+                if v == 0 {
+                    continue;
+                }
+                let Some((state, _)) = self.read(p) else { continue };
+                let nv = passed_toward(&from, &state, down, v, SKY, down);
+                if nv > 0 {
+                    self.put(p, SKY, nv);
+                    self.add.push_back((p, nv));
+                }
+            }
+        }
+    }
+
+    fn seed_sky_cells(&mut self, cp: IVec3, base: IVec3) {
+        for i in 0..4096usize {
+            let local = crate::world::cube::offset(i);
+            let p = base + local;
+            let down = self.gravity_down(p);
+            let up = DIRS[down ^ 1];
+            let n = p + up;
+            if (n >> 4) == cp {
+                continue;
+            }
+            let q = n & 15;
+            let j = index(q.x as usize, q.y as usize, q.z as usize);
+            let loaded = self
+                .lookup(n >> 4)
+                .map(|nc| (nc.light_material(self.c, j), ch(nc.light(j), SKY)));
+            let (from, v) = if let Some(pair) = loaded {
+                pair
+            } else if open_sky(&self.c.dims[self.dim as usize], cp, up) {
+                (self.c.tight[0], SKY_FULL)
+            } else {
+                continue;
+            };
+            if v == 0 {
+                continue;
+            }
+            let Some((state, _)) = self.read(p) else { continue };
+            let nv = passed_toward(&from, &state, down, v, SKY, down);
+            if nv > 0 {
+                self.put(p, SKY, nv);
+                self.add.push_back((p, nv));
+            }
+        }
+    }
+
+    /// Lights `cp` with sky entering from local up (the opposite of gravity) and spreading
+    /// along local down. Block light is unchanged.
+    pub fn light_gravity(&mut self, cp: IVec3) {
+        crate::diag::LIGHT_CUBES.add(1);
+        let (all_opaque, emits) = {
+            let Some(cube) = self.map.cube(cp) else { return };
+            let states = &self.c.tight;
+            let all_opaque = cube.layouts().next().is_none() && cube.palette().iter().all(|&s| states[s as usize].dark());
+            let emits = cube
+                .palette()
+                .iter()
+                .any(|&s| states[s as usize].light != [0; 3])
+                || cube
+                    .layouts()
+                    .any(|(i, _)| cube.light_material(self.c, i).light != [0; 3]);
+            (all_opaque, emits)
+        };
+        self.map.cube_mut(cp).unwrap().fill_light(0);
+        self.cache.set((IVec3::MAX, std::ptr::null()));
+        self.changed.insert(cp);
+        if all_opaque {
+            return;
+        }
+        let base = cp * 16;
+        self.down_uniform = self.uniform_down(cp);
+        if self.sky {
+            if let Some(down) = self.down_uniform {
+                self.seed_sky_face(cp, base, down);
+            } else {
+                self.seed_sky_cells(cp, base);
+            }
+            self.propagate(SKY);
+        }
+        for c in 1..4 {
+            self.seed_from_neighbors(cp, c, &[0, 1, 2, 3, 4, 5]);
+            if emits {
+                for i in 0..4096usize {
+                    let state = self.map.cube(cp).unwrap().light_material(self.c, i);
+                    let p = base + crate::world::cube::offset(i);
+                    let e = self.emit(p, state, c);
+                    if e > 0 {
+                        self.put(p, c, e);
+                        self.add.push_back((p, e));
+                    }
+                }
+            }
+            self.propagate(c);
+        }
+        self.down_uniform = None;
     }
 
     /// Lights a freshly inserted cube and spreads its light into loaded neighbors.
@@ -535,6 +789,14 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
     /// Relights after the block at `p` changed from `old` to the state now stored there.
     pub fn block_changed(&mut self, p: IVec3, old: u32) {
+        if !self.straight {
+            self.down_uniform = self.uniform_down(p >> 4);
+        }
+        self.block_changed_now(p, old);
+        self.down_uniform = None;
+    }
+
+    fn block_changed_now(&mut self, p: IVec3, old: u32) {
         let Some((new, _)) = self.read(p) else { return };
         if self.tight(old).same_light(&new) {
             return;
@@ -577,7 +839,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
 /// Cells of cube `cp` whose light would raise a neighbor across its faces: (cell, channel,
 /// value), for `Lighter::spread`. Only reads, so cubes lit apart can be looked at side by side.
-pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, cp: IVec3, out: &mut Vec<(IVec3, u8, u8)>) {
+pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, dim: u32, cp: IVec3, out: &mut Vec<(IVec3, u8, u8)>) {
     let Some(cube) = map.cube(cp) else { return };
     let opaque = |cube: &Cube| cube.layouts().next().is_none() && cube.palette().iter().all(|&s| c.tight[s as usize].dark());
     if opaque(cube) {
@@ -585,6 +847,7 @@ pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, cp: IVec3, out: &mut
     }
     let base = cp * 16;
     let uniform = cube.uniform_light();
+    let straight = c.dims.get(dim as usize).is_none_or(|d| d.down.is_none());
     let channels: &[usize] = if sky { &[0, 1, 2, 3] } else { &[1, 2, 3] };
     for d in 0..6 {
         let Some(n) = map.cube(cp + DIRS[d]) else { continue };
@@ -593,9 +856,11 @@ pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, cp: IVec3, out: &mut
         }
         let nu = n.uniform_light();
         for &ch_ in channels {
-            let most = reach(SKY_FULL, ch_ == SKY && d == 2);
-            if uniform.is_some_and(|l| ch(l, ch_) <= 1) || nu.is_some_and(|l| ch(l, ch_) >= most) {
-                continue;
+            if straight {
+                let most = reach(SKY_FULL, ch_ == SKY && d == 2);
+                if uniform.is_some_and(|l| ch(l, ch_) <= 1) || nu.is_some_and(|l| ch(l, ch_) >= most) {
+                    continue;
+                }
             }
             for a in 0..16 {
                 for b in 0..16 {
@@ -607,6 +872,13 @@ pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, cp: IVec3, out: &mut
                         4 => IVec3::new(a, b, 0),
                         _ => IVec3::new(a, b, 15),
                     };
+                    let down = if straight { 2 } else { sky_down_index(c, dim, base + local) };
+                    if !straight {
+                        let most = reach(SKY_FULL, ch_ == SKY && d == down);
+                        if uniform.is_some_and(|l| ch(l, ch_) <= 1) || nu.is_some_and(|l| ch(l, ch_) >= most) {
+                            continue;
+                        }
+                    }
                     let v = ch(cube.light(index(local.x as usize, local.y as usize, local.z as usize)), ch_);
                     if v <= 1 {
                         continue;
@@ -614,7 +886,12 @@ pub fn outward<M: CubeMap>(map: &M, c: &Content, sky: bool, cp: IVec3, out: &mut
                     let from = cube.light_material(c, index(local.x as usize, local.y as usize, local.z as usize));
                     let q = (local + DIRS[d]) & 15;
                     let i = index(q.x as usize, q.y as usize, q.z as usize);
-                    if passed(&from, &n.light_material(c, i), d, v, ch_) > ch(n.light(i), ch_) {
+                    let nv = if straight {
+                        passed(&from, &n.light_material(c, i), d, v, ch_)
+                    } else {
+                        passed_toward(&from, &n.light_material(c, i), d, v, ch_, down)
+                    };
+                    if nv > ch(n.light(i), ch_) {
                         out.push((base + local, ch_ as u8, v));
                     }
                 }
@@ -749,6 +1026,27 @@ pub fn prelight_reference(c: &Content, cube: &mut Cube, sky: bool) {
     cube.mask_light(!0);
 }
 
+/// `prelight` for a dimension whose gravity is not straight down: sky enters from local up.
+pub fn prelight_along(c: &Content, dim: u32, pos: IVec3, cube: &mut Cube, sky: bool) {
+    struct One<'a> {
+        at: IVec3,
+        cube: &'a mut Cube,
+    }
+    impl CubeMap for One<'_> {
+        fn cube(&self, p: IVec3) -> Option<&Cube> {
+            (p == self.at).then_some(&*self.cube)
+        }
+        fn cube_mut(&mut self, p: IVec3) -> Option<&mut Cube> {
+            (p == self.at).then_some(&mut *self.cube)
+        }
+    }
+    let mut one = One { at: pos, cube };
+    Lighter::new(&mut one, c, sky)
+        .with_dim(dim)
+        .light_gravity(pos);
+    cube.mask_light(!0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,6 +1070,36 @@ mod tests {
         assert_eq!(step(2, 5, false), 0);
         assert_eq!(reach(SKY_FULL, true), SKY_FULL);
         assert_eq!(reach(0, false), 0);
+    }
+
+    #[test]
+    fn passed_toward_down_is_passed() {
+        let air = Tight::default();
+        for dir in 0..6 {
+            for v in [0u8, 1, 14, 15] {
+                assert_eq!(passed(&air, &air, dir, v, 0), passed_toward(&air, &air, dir, v, 0, 2));
+            }
+        }
+        assert_eq!(passed_toward(&air, &air, 1, SKY_FULL, 0, 1), SKY_FULL);
+        assert_eq!(passed_toward(&air, &air, 2, SKY_FULL, 0, 1), SKY_FULL - 1);
+    }
+
+    #[test]
+    fn axis_index_matches_the_six_faces() {
+        assert_eq!(axis_index(DVec3::NEG_X), 0);
+        assert_eq!(axis_index(DVec3::X), 1);
+        assert_eq!(axis_index(DVec3::NEG_Y), 2);
+        assert_eq!(axis_index(DVec3::Y), 3);
+        assert_eq!(axis_index(DVec3::NEG_Z), 4);
+        assert_eq!(axis_index(DVec3::Z), 5);
+    }
+
+    #[test]
+    fn open_outward_uses_the_sky_plane() {
+        assert!(!open_outward(16, -16, 16, IVec3::new(6, 0, 0), IVec3::X));
+        assert!(open_outward(16, -16, 16, IVec3::new(15, 0, 0), IVec3::X));
+        assert!(open_outward(16, -16, 16, IVec3::new(0, -15, 0), IVec3::NEG_Y));
+        assert!(!open_outward(16, -16, 16, IVec3::new(0, -6, 0), IVec3::NEG_Y));
     }
 
     #[test]

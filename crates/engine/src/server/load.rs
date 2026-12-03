@@ -205,8 +205,10 @@ impl Server {
                         && !sky_column(q + IVec3::Y)
                 })
                 .collect();
-            for t in tops {
-                dim.settle_down(t);
+            if def.down.is_none() {
+                for t in tops {
+                    dim.settle_down(t);
+                }
             }
             // Everything above a wanted cube up to the top of the range comes first, so light
             // always arrives from above before a cube is lit; otherwise it would be lit dark and
@@ -222,6 +224,35 @@ impl Server {
                     }
                 }
                 missing.extend(above);
+                if def.down.is_some() {
+                    let seeds: Vec<IVec3> = missing.clone();
+                    let mut extra = Vec::new();
+                    for pos in seeds {
+                        let up = crate::world::light::sky_up(c, pdim, pos);
+                        if up == IVec3::Y {
+                            continue;
+                        }
+                        let mut q = pos;
+                        for _ in 0..32 {
+                            if crate::world::light::open_sky(def, q, up) {
+                                break;
+                            }
+                            q += up;
+                            if !dim.has(q) && seen.insert(q) {
+                                extra.push(q);
+                            }
+                        }
+                    }
+                    missing.extend(extra);
+                    let coming: FxHashSet<IVec3> = missing.iter().copied().collect();
+                    for &q in &arrived {
+                        let up = crate::world::light::sky_up(c, pdim, q);
+                        let n = q + up;
+                        if dim.has(q) && !dim.settled(q) && !dim.has(n) && !coming.contains(&n) && !vis.seen.contains(&n) {
+                            dim.settle_down(q);
+                        }
+                    }
+                }
             }
             for &pos in &missing {
                 if !dim.generating.contains(&pos) && !queued.contains(&(pdim, pos)) {
