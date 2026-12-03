@@ -2947,7 +2947,8 @@ impl Dim {
                 .get(&e.id)
                 .copied()
                 .unwrap_or_else(|| e.body_place());
-            step(c, e, gravity, &block, &bodies);
+            let down = c.gravity_at(self.id, e.pos);
+            step(c, e, gravity, down, &block, &bodies);
             bodies.extend(physics_body(c, e, body_blocks.get(&e.id), before));
         }
         let bodies = &bodies;
@@ -2994,8 +2995,9 @@ impl Dim {
                 let mut crushed = Vec::new();
                 // Players move on their client, bodies moved above, projectiles after; the rest here.
                 if !e.player && !k.is(ef::SOLID) && k.projectile.is_none() {
-                    let (wet, falling, before) = (e.in_liquid, -e.vel.y * crate::world::TICK, e.pos);
-                    let s = step(c, e, gravity, &block, bodies);
+                    let down = c.gravity_at(here, e.pos);
+                    let (wet, falling, before) = (e.in_liquid, down.map_or(0.0, |d| e.vel.dot(d)) * crate::world::TICK, e.pos);
+                    let s = step(c, e, gravity, down, &block, bodies);
                     crushed = s.crushed;
                     (fell, splash) = (s.land, super::entity::splashes(wet, e.in_liquid, falling).then_some(before));
                 }

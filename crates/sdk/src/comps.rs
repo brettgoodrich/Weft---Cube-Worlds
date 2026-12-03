@@ -545,6 +545,7 @@ pub mod dimension {
     pub static CUBES: Component<[i32; 2], Dimension> = Component::named(d::CUBES);
     pub static SKY_ABOVE: Component<i32, Dimension> = Component::named(d::SKY_ABOVE);
     pub static GRAVITY: Component<f32, Dimension> = Component::named(d::GRAVITY);
+    pub static DOWN: Component<abi::Callback, Dimension> = Component::named("dimension.down");
     pub static DAY_LENGTH: Component<u32, Dimension> = Component::named(d::DAY_LENGTH);
     pub static FIXED_TIME: Component<u32, Dimension> = Component::named(d::FIXED_TIME);
     pub static DAYLIGHT: Component<Vec<abi::DaylightPoint>, Dimension> = Component::named(d::DAYLIGHT);

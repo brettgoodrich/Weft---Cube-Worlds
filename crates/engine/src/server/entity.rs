@@ -1105,13 +1105,20 @@ pub fn track_fall(fall: &mut f32, dy: f64, on_ground: bool, safe: bool) -> Optio
     None
 }
 
-pub fn step(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cells, bodies: &[physics::Body]) -> Stepped {
+pub fn step(
+    c: &Content,
+    e: &mut Entity,
+    gravity: f64,
+    down: Option<DVec3>,
+    block: &impl physics::Cells,
+    bodies: &[physics::Body],
+) -> Stepped {
     if let Some(y) = e.facing {
         e.yaw = y;
     }
     const DT: f64 = crate::world::TICK;
     let k = &c.game.entities[e.kind as usize];
-    let mut out = Stepped { land: None, crushed: Vec::new() };
+    let out = Stepped { land: None, crushed: Vec::new() };
     // A rider goes where its seat is, a mount a player steers where that player's client says.
     if e.vehicle.is_some() || e.driver.is_some() {
         return out;
@@ -1149,6 +1156,18 @@ pub fn step(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cel
         e.moved = (e.vel.with_y(0.0) * DT).length() as f32;
         return out;
     }
+    let gravity = if down.is_none() { 0.0 } else { gravity };
+    if let Some(frame) = down.and_then(physics::gravity_frame) {
+        return step_in_frame(c, e, gravity, frame, block, bodies);
+    }
+    step_physics(c, e, gravity, block, bodies)
+}
+
+fn step_physics(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cells, bodies: &[physics::Body]) -> Stepped {
+    const DT: f64 = crate::world::TICK;
+    let k = &c.game.entities[e.kind as usize];
+    let mut out = Stepped { land: None, crushed: Vec::new() };
+    let falls = e.completion == Completion::LandOnSupport;
     let physics::Dims { half_width: hw, height: h, .. } = e.dims(c);
     let moved_by = physics::carried(c, block, &mut e.pos, hw, h, e.on_ground, &mut e.frame, bodies, e.id);
     if let Some(d) = moved_by.released {
@@ -1236,6 +1255,31 @@ pub fn step(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cel
     if let Some(land) = track_fall(&mut e.fall, dy, e.on_ground, here.in_liquid || here.climbing) {
         out.land = Some(land);
     }
+    out
+}
+
+fn step_in_frame(
+    c: &Content,
+    e: &mut Entity,
+    gravity: f64,
+    frame: physics::Transform,
+    block: &impl physics::Cells,
+    bodies: &[physics::Body],
+) -> Stepped {
+    e.pos = frame.to_local(e.pos);
+    e.vel = frame.vector_to_local(e.vel);
+    if let Some(w) = e.walk.as_mut() {
+        let wish = frame.vector_to_local(DVec3::new(w.dir[0] as f64, 0.0, w.dir[1] as f64));
+        w.dir = [wish.x as f32, wish.z as f32];
+        if let Some(swim) = w.swim_velocity.as_mut() {
+            *swim = frame.vector_to_local(*swim);
+        }
+    }
+    let local: Vec<physics::Body> = bodies.iter().map(|b| b.to_frame(frame)).collect();
+    let cells = physics::TurnedCells { inner: block, frame };
+    let out = step_physics(c, e, gravity, &cells, &local);
+    e.pos = frame.to_world(e.pos);
+    e.vel = frame.vector_to_world(e.vel);
     out
 }
 

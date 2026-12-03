@@ -3184,6 +3184,12 @@ impl BiomeBuilder<'_> {
     }
 }
 
+#[repr(C)]
+struct DownArgs {
+    pos: [f64; 3],
+    dir: [f64; 3],
+}
+
 pub struct DimensionBuilder<'a> {
     reg: &'a mut Registry,
     e: crate::entry::Entry,
@@ -3246,6 +3252,18 @@ impl DimensionBuilder<'_> {
     /// Blocks per second squared.
     pub fn gravity(self, g: f32) -> Self {
         self.set(&crate::comps::dimension::GRAVITY, g)
+    }
+    /// Where things fall at a point, in blocks. Any length; a zero vector or `None` is space
+    /// (nothing pulls). Without one, straight down everywhere. The same point must always give
+    /// the same direction. The engine follows the nearest axis.
+    pub fn down(self, f: impl Fn(abi::Vec3) -> Option<abi::Vec3> + Send + Sync + 'static) -> Self {
+        self.set(
+            &crate::comps::dimension::DOWN,
+            callback(move |a: &mut DownArgs| {
+                let at = abi::Vec3 { x: a.pos[0], y: a.pos[1], z: a.pos[2] };
+                a.dir = f(at).map(|v| [v.x, v.y, v.z]).unwrap_or([0.0; 3]);
+            }),
+        )
     }
     pub fn day_length(self, ticks: u32) -> Self {
         self.set(&crate::comps::dimension::DAY_LENGTH, ticks)

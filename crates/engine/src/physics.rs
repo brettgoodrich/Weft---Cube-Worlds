@@ -389,6 +389,38 @@ impl Transform {
     }
 }
 
+/// Nearest axis of `dir` (ties keep Y, then X, then Z). `None` when nothing pulls.
+pub(crate) fn gravity_axis(dir: DVec3) -> Option<DVec3> {
+    let len2 = dir.length_squared();
+    if len2 < 1e-12 {
+        return None;
+    }
+    let dir = dir / len2.sqrt();
+    let a = dir.abs();
+    let axis = if a.y >= a.x && a.y >= a.z {
+        DVec3::new(0.0, dir.y.signum(), 0.0)
+    } else if a.x >= a.z {
+        DVec3::new(dir.x.signum(), 0.0, 0.0)
+    } else {
+        DVec3::new(0.0, 0.0, dir.z.signum())
+    };
+    Some(if axis == DVec3::ZERO { DVec3::NEG_Y } else { axis })
+}
+
+/// Local space where local −Y is `down`, or `None` when that is already world −Y.
+pub(crate) fn gravity_frame(down: DVec3) -> Option<Transform> {
+    let down = gravity_axis(down)?;
+    if down == DVec3::NEG_Y {
+        return None;
+    }
+    let up = -down;
+    let hint = if up.x.abs() < 0.5 { DVec3::X } else { DVec3::Y };
+    let x = up.cross(hint).normalize();
+    let z = x.cross(up);
+    let rotation = DQuat::from_mat3(&DMat3::from_cols(x, up, z)).normalize();
+    Some(Transform { origin: DVec3::ZERO, rotation })
+}
+
 #[derive(Clone, Copy)]
 struct RotatedBox {
     center: DVec3,
@@ -710,6 +742,54 @@ impl Cells for BodyCells<'_> {
     }
 }
 
+/// World cells read in a gravity frame: positions and shapes are local, blocks are the world's.
+pub(crate) struct TurnedCells<'a, C> {
+    pub inner: &'a C,
+    pub frame: Transform,
+}
+
+impl<C: Cells> Cells for TurnedCells<'_, C> {
+    fn main(&self, p: IVec3) -> Option<u32> {
+        self.inner.main(self.frame.cell_at(p))
+    }
+    fn layout(&self, p: IVec3) -> &CellLayout {
+        self.inner.layout(self.frame.cell_at(p))
+    }
+    fn cell(&self, p: IVec3) -> Option<(u32, &CellLayout)> {
+        self.inner.cell(self.frame.cell_at(p))
+    }
+    fn liquid(&self, c: &Content, p: IVec3) -> Option<u32> {
+        self.inner.liquid(c, self.frame.cell_at(p))
+    }
+    fn liquid_block_at(&self, c: &Content, p: DVec3) -> Option<u32> {
+        self.inner.liquid_block_at(c, self.frame.to_world(p))
+    }
+    fn masks_liquid(&self) -> bool {
+        self.inner.masks_liquid()
+    }
+    fn masks_liquid_at(&self, point: DVec3) -> bool {
+        self.inner.masks_liquid_at(self.frame.to_world(point))
+    }
+    fn visit_spaces(&self, area: Aabb, mut visit: impl FnMut(&dyn Cells, Transform) -> bool) -> bool {
+        let world = self.frame.box_to_world(area);
+        self.inner
+            .visit_spaces(world, |cells, place| visit(cells, place.relative_to(self.frame)))
+    }
+    fn each_shape(&self, c: &Content, area: Aabb, mut f: impl FnMut(Solid, u32) -> bool) -> bool {
+        let world = self.frame.box_to_world(area);
+        each_shape(c, self.inner, world, |solid, state| f(solid_to_local(solid, self.frame), state))
+    }
+}
+
+fn solid_to_local(solid: Solid, frame: Transform) -> Solid {
+    match solid {
+        Solid::Box(b) => Solid::Box(frame.box_to_local(b)),
+        Solid::Cylinder(cylinder) => Solid::Cylinder(
+            cylinder.placed(Transform { origin: frame.vector_to_local(-frame.origin()), rotation: frame.rotation().conjugate() }),
+        ),
+    }
+}
+
 /// Collision boxes of a state in block-local coordinates.
 pub fn boxes(c: &Content, state: u32, out: &mut Vec<[f64; 6]>) {
     out.extend(
@@ -768,6 +848,20 @@ impl<'a> Body<'a> {
         self.blocks
             .filter(|(_, place)| place.rotation() != self.before.rotation())
             .map_or(self.delta, |(_, place)| place.to_world(self.before.to_local(was)) - was)
+    }
+
+    pub(crate) fn to_frame(self, frame: Transform) -> Body<'a> {
+        Body {
+            id: self.id,
+            aabb: frame.box_to_local(self.aabb),
+            delta: frame.vector_to_local(self.delta),
+            carry: self.carry,
+            crushes: self.crushes,
+            blocks: self
+                .blocks
+                .map(|(blocks, place)| (blocks, place.relative_to(frame))),
+            before: self.before.relative_to(frame),
+        }
     }
 
     /// Its solid boxes touching `area`, in world space (until `f` returns true).
@@ -2103,6 +2197,43 @@ mod knock_tests {
         assert!((d.height - 1.5).abs() < 1e-5 && (d.eye - 1.27).abs() < 1e-5);
         let d = posed(EntitySize { width: 1.2, height: 3.6, eye: 3.24 }, Pose::CROUCH);
         assert!((d.height - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gravity_axis_keeps_down_and_breaks_ties_toward_y() {
+        assert_eq!(gravity_axis(DVec3::ZERO), None);
+        assert_eq!(gravity_axis(DVec3::NEG_Y), Some(DVec3::NEG_Y));
+        assert_eq!(gravity_axis(DVec3::X * 3.0), Some(DVec3::X));
+        assert_eq!(gravity_axis(DVec3::new(1.0, -1.0, 0.0)), Some(DVec3::NEG_Y));
+        assert_eq!(gravity_axis(DVec3::new(2.0, 1.0, -2.0)), Some(DVec3::X));
+        assert_eq!(gravity_axis(DVec3::new(1.0, 0.0, -2.0)), Some(DVec3::NEG_Z));
+    }
+
+    #[test]
+    fn gravity_frame_is_identity_only_for_down() {
+        assert!(gravity_frame(DVec3::NEG_Y).is_none());
+        assert!(gravity_frame(DVec3::ZERO).is_none());
+        for down in [DVec3::X, DVec3::NEG_X, DVec3::Y, DVec3::NEG_Z, DVec3::Z] {
+            let frame = gravity_frame(down);
+            assert!(frame.is_some_and(|frame| { (frame.vector_to_world(DVec3::NEG_Y) - down).length() < 1e-9 && frame.grid_aligned() }));
+        }
+    }
+
+    #[test]
+    fn gravity_frame_maps_cells_onto_the_grid() {
+        let Some(frame) = gravity_frame(DVec3::X) else {
+            assert!(false, "+X is a turned frame");
+            return;
+        };
+        for p in [IVec3::ZERO, IVec3::new(3, -2, 5), IVec3::new(-4, 7, -1)] {
+            let w = frame.cell_at(p);
+            let world = Aabb { min: w.as_dvec3(), max: (w + IVec3::ONE).as_dvec3() };
+            let local = frame.box_to_local(world);
+            let expect = Aabb { min: p.as_dvec3(), max: (p + IVec3::ONE).as_dvec3() };
+            assert!((local.min - expect.min).length() < 1e-9 && (local.max - expect.max).length() < 1e-9, "{p} -> {w} -> {local:?}");
+            let back = frame.to_local(frame.to_world(p.as_dvec3() + 0.5));
+            assert!((back - (p.as_dvec3() + 0.5)).length() < 1e-9);
+        }
     }
 }
 

@@ -226,7 +226,10 @@ impl Dim {
             let wet = crate::physics::Cells::liquid(&super::space::CubeCells(&self.space.cubes), c, to.floor().as_ivec3()).is_some();
             let Some(e) = self.entities.get_mut(id) else { continue };
             e.pos = to;
-            let v = after.map_or(DVec3::ZERO, |v| v * if wet { p.liquid_drag } else { p.drag } as f64 - DVec3::Y * gravity);
+            let pull = c
+                .gravity_at(self.id, to)
+                .map_or(DVec3::ZERO, |d| d * gravity);
+            let v = after.map_or(DVec3::ZERO, |v| v * if wet { p.liquid_drag } else { p.drag } as f64 + pull);
             e.vel = v * crate::world::TPS as f64;
             e.in_liquid = wet;
         }

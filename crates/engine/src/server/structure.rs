@@ -896,7 +896,8 @@ impl Dim {
                 .parent_velocity
                 .map_or(DVec3::ZERO, |old| (parent_velocity - old) / dt);
             slide.parent_velocity = Some(parent_velocity);
-            let projected = (DVec3::NEG_Y * f64::from(c.dims[self.id as usize].gravity) - acceleration).dot(direction);
+            let pull = c.gravity_at(self.id, e.pos).unwrap_or(DVec3::ZERO) * f64::from(c.dims[self.id as usize].gravity);
+            let projected = (pull - acceleration).dot(direction);
             let rest = f64::from(config.rest).clamp(min, max);
             let spring = f64::from(config.stiffness) / mass.max(0.01);
             let damping = f64::from(config.damping) / mass.max(0.01);

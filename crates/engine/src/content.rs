@@ -786,6 +786,9 @@ pub struct DimensionDef {
     pub sky_cube_y: i32,
     pub sky_light: bool,
     pub gravity: f32,
+    /// Where it pulls (`dimension.down`). None: straight down. The callback writes a direction,
+    /// and a zero vector is space.
+    pub down: Option<(ModId, Callback)>,
     pub day_length: u32,
     pub fixed_time: u32,
     pub sky_color: u32,
@@ -1698,6 +1701,7 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
         sky_cube_y: e.or(d::SKY_ABOVE, i32::MAX),
         sky_light: !e.has(d::NO_SKY_LIGHT),
         gravity: e.or(d::GRAVITY, 32.0f32),
+        down: e.callback("dimension.down"),
         day_length: e.or(d::DAY_LENGTH, 24000u32),
         fixed_time: e.or(d::FIXED_TIME, 6000u32),
         sky_color: e.or(d::SKY_COLOR, 0x78a7ffu32),
@@ -1721,6 +1725,30 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
     }
 }
 
+#[repr(C)]
+pub(crate) struct DownArgs {
+    pub pos: [f64; 3],
+    pub dir: [f64; 3],
+}
+
+impl Content {
+    /// Pull at `pos`: a unit axis, or `None` for space. A supplied direction is taken to the
+    /// nearest axis (ties keep Y, then X, then Z). No field: straight down.
+    pub fn gravity_at(&self, dim: u32, pos: glam::DVec3) -> Option<glam::DVec3> {
+        let Some(def) = self.dims.get(dim as usize) else {
+            return Some(glam::DVec3::NEG_Y);
+        };
+        let Some((owner, cb)) = def.down else {
+            return Some(glam::DVec3::NEG_Y);
+        };
+        let mut args = DownArgs { pos: pos.to_array(), dir: [0.0; 3] };
+        if !crate::host::invoke(owner, cb, &mut args) {
+            return Some(glam::DVec3::NEG_Y);
+        }
+        crate::physics::gravity_axis(glam::DVec3::from(args.dir))
+    }
+}
+
 pub const VOID_DIM: &str = "core:void";
 
 fn void_dimension() -> DimensionDef {
@@ -1738,6 +1766,7 @@ fn void_dimension() -> DimensionDef {
         sky_cube_y: i32::MIN,
         sky_light: false,
         gravity: 0.0,
+        down: None,
         day_length: 0,
         fixed_time: 18000,
         sky_color: 0x0a0a12,
