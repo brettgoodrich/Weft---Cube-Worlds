@@ -6,6 +6,7 @@ mod extend;
 mod gameplay;
 mod gravity;
 mod looks;
+mod planet;
 mod probe;
 pub mod redstone;
 mod scene;
@@ -108,6 +109,7 @@ pub fn all() -> Vec<TestDef> {
         gravity::sideways_skylight,
         gravity::sideways_water,
         gravity::sideways_sand,
+        planet::cube_planet,
         gameplay::ladder_sides,
         gameplay::player_box,
         gameplay::food,
