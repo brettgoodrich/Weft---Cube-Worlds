@@ -83,3 +83,74 @@ pub async fn tilted_gravity(t: T) -> R {
     t.check(dx > 0.4 && dy < -0.8 && dx < -dy, format!("diagonal fall: dx {dx:.2} dy {dy:.2}"));
     Ok(())
 }
+
+async fn in_pull(t: &T) -> R {
+    t.world(5).await?;
+    let dim = Dimension::lookup("testkit:pull").ok_or("no testkit:pull")?;
+    t.cmd("/dim testkit:pull").await?;
+    t.until("in pull", Duration::from_secs(20), |t| t.state().dim == dim)
+        .await?;
+    t.loaded().await?;
+    t.cmd("/rule core:mob_spawning 0").await?;
+    Ok(())
+}
+
+async fn sky(t: &T, at: [i32; 3]) -> Result<u32, String> {
+    let v: u32 = t
+        .op(&format!("light {} {} {}", at[0], at[1], at[2]))
+        .await?
+        .trim()
+        .parse()
+        .map_err(|e| format!("light: {e}"))?;
+    Ok(v & 255)
+}
+
+/// A roof blocks world-up skylight. The open west side, which is up under +X gravity, still lights the room.
+pub async fn sideways_skylight(t: T) -> R {
+    in_pull(&t).await?;
+    t.fill([0, 15, 0], [15, 15, 15], "base:stone").await?;
+    t.secs(0.4).await?;
+    let open = sky(&t, [4, 2, 8]).await?;
+    t.check(open == 15, format!("skylight reaches under the roof from the west: {open}"));
+    t.fill([0, 0, 0], [0, 14, 15], "base:stone").await?;
+    t.secs(0.4).await?;
+    let shut = sky(&t, [4, 2, 8]).await?;
+    t.check(shut < 8, format!("sealing the west face puts the room in shade: {shut}"));
+    Ok(())
+}
+
+/// Water falls toward +X, not toward world down, and stays off the block under it.
+pub async fn sideways_water(t: T) -> R {
+    in_pull(&t).await?;
+    t.set([6, 3, 8], "base:stone").await?;
+    t.set([6, 4, 8], "base:water").await?;
+    t.secs(1.5).await?;
+    let under = t.block([6, 3, 8]).await?;
+    let east = t.block([7, 4, 8]).await?;
+    t.check(under.starts_with("base:stone"), format!("water did not fall through the floor in world down: {under}"));
+    t.check(east.contains("water"), format!("water flowed east: {east}"));
+    Ok(())
+}
+
+/// Sand with air to the east falls that way. Sand with stone to the east stays, even when world-down is air.
+pub async fn sideways_sand(t: T) -> R {
+    in_pull(&t).await?;
+    t.set([8, 3, 4], "base:stone").await?;
+    t.fill([12, 2, 3], [12, 6, 5], "base:stone").await?;
+    t.set([8, 4, 4], "base:sand").await?;
+    t.set([9, 4, 10], "base:stone").await?;
+    t.set([8, 4, 10], "base:sand").await?;
+    t.secs(2.0).await?;
+    let left = t.block([8, 4, 4]).await?;
+    let held = t.block([8, 4, 10]).await?;
+    let mut landed = false;
+    for x in 9..12 {
+        if t.block([x, 4, 4]).await?.contains("sand") {
+            landed = true;
+        }
+    }
+    t.check(!left.contains("sand"), format!("sand left its block: {left}"));
+    t.check(landed, "sand came to rest against the east wall");
+    t.check(held.contains("sand"), format!("sand supported to the east stays: {held}"));
+    Ok(())
+}

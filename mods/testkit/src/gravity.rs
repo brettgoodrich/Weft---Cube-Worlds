@@ -4,6 +4,7 @@ use weft_sdk::*;
 
 pub static DIM: Dimension = Dimension::named("sideways");
 pub static TILT: Dimension = Dimension::named("tilt");
+pub static PULL: Dimension = Dimension::named("pull");
 static STONE: Block = Block::named("base:stone");
 
 pub fn register(r: &mut Registry) {
@@ -47,4 +48,12 @@ pub fn register(r: &mut Registry) {
                 }
             }
         });
+    r.dimension(&PULL)
+        .bare()
+        .height_cubes(-1, 1)
+        .sky_above(1)
+        .fixed_time(6000)
+        .spawn_point(|_| [4, 2, 8].into())
+        .down(|_| Some(Vec3::new(1.0, 0.0, 0.0)))
+        .generator(|_| {});
 }
