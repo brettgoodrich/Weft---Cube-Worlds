@@ -4,6 +4,7 @@ mod audit;
 mod bodies;
 mod extend;
 mod gameplay;
+mod gravity;
 mod looks;
 mod probe;
 pub mod redstone;
@@ -101,6 +102,7 @@ pub fn all() -> Vec<TestDef> {
         gameplay::sneak_edge,
         gameplay::movement_attributes,
         gameplay::mob_physics,
+        gravity::sideways_gravity,
         gameplay::ladder_sides,
         gameplay::player_box,
         gameplay::food,

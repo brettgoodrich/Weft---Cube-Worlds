@@ -9,6 +9,7 @@
 //! Without those options the mod only registers its message channels.
 
 mod generation;
+mod gravity;
 mod runner;
 mod script;
 mod server;
