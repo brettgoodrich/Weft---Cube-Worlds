@@ -596,6 +596,46 @@ pub trait Cells {
     {
         visit(self, Transform::default())
     }
+
+    fn each_shape(&self, c: &Content, area: Aabb, mut f: impl FnMut(Solid, u32) -> bool) -> bool
+    where
+        Self: Sized,
+    {
+        let lo = area.min.floor().as_ivec3();
+        let hi = area.max.floor().as_ivec3();
+        let mut visited = Vec::new();
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                for x in lo.x..=hi.x {
+                    let p = IVec3::new(x, y, z);
+                    let b = p.as_dvec3();
+                    let full = Aabb { min: b, max: b + DVec3::ONE };
+                    let Some((s, extras)) = self.cell(p) else {
+                        if f(Solid::Box(full), crate::content::AIR) {
+                            return true;
+                        }
+                        continue;
+                    };
+                    for part in extras.parts(s) {
+                        let s = part.state;
+                        let (owner, resident) = part.owner(p);
+                        if owner != p || !c.states[s as usize].cells.is_empty() || resident.offset != IVec3::ZERO {
+                            if visited.contains(&(owner, resident)) {
+                                continue;
+                            }
+                            visited.push((owner, resident));
+                        }
+                        for shape in block_solids(b + part.shift(), &c.states[s as usize]) {
+                            if f(shape, s) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 pub type DryVolume<'a> = (Transform, &'a [(IVec3, IVec3)]);
@@ -1106,41 +1146,8 @@ pub(crate) fn each_solid_with_state(c: &Content, block: &impl Cells, area: Aabb,
     each_shape(c, block, area, |shape, state| f(shape.bounds(), state))
 }
 
-fn each_shape(c: &Content, block: &impl Cells, area: Aabb, mut f: impl FnMut(Solid, u32) -> bool) -> bool {
-    let lo = area.min.floor().as_ivec3();
-    let hi = area.max.floor().as_ivec3();
-    let mut visited = Vec::new();
-    for y in lo.y..=hi.y {
-        for z in lo.z..=hi.z {
-            for x in lo.x..=hi.x {
-                let p = IVec3::new(x, y, z);
-                let b = p.as_dvec3();
-                let full = Aabb { min: b, max: b + DVec3::ONE };
-                let Some((s, extras)) = block.cell(p) else {
-                    if f(Solid::Box(full), crate::content::AIR) {
-                        return true;
-                    }
-                    continue;
-                };
-                for part in extras.parts(s) {
-                    let s = part.state;
-                    let (owner, resident) = part.owner(p);
-                    if owner != p || !c.states[s as usize].cells.is_empty() || resident.offset != IVec3::ZERO {
-                        if visited.contains(&(owner, resident)) {
-                            continue;
-                        }
-                        visited.push((owner, resident));
-                    }
-                    for shape in block_solids(b + part.shift(), &c.states[s as usize]) {
-                        if f(shape, s) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
+fn each_shape(c: &Content, block: &impl Cells, area: Aabb, f: impl FnMut(Solid, u32) -> bool) -> bool {
+    block.each_shape(c, area, f)
 }
 
 fn each_merged_shape(c: &Content, block: &impl Cells, area: Aabb, mut visit: impl FnMut(Solid)) {
