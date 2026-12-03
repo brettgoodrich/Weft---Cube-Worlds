@@ -104,6 +104,7 @@ pub fn all() -> Vec<TestDef> {
         gameplay::mob_physics,
         gravity::sideways_gravity,
         gravity::sideways_player,
+        gravity::tilted_gravity,
         gameplay::ladder_sides,
         gameplay::player_box,
         gameplay::food,

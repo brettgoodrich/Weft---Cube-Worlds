@@ -60,3 +60,26 @@ pub async fn sideways_player(t: T) -> R {
     t.check((walked.x - landed.x).abs() < 1.0 && landed.y - walked.y > 2.0, format!("walks along the wall: {landed:?} -> {walked:?}"));
     Ok(())
 }
+
+/// A constant diagonal pull moves an item both east and down, more down than east.
+pub async fn tilted_gravity(t: T) -> R {
+    t.world(1).await?;
+    let dim = Dimension::lookup("testkit:tilt").ok_or("no testkit:tilt")?;
+    t.cmd("/dim testkit:tilt").await?;
+    t.until("in tilt", Duration::from_secs(20), |t| t.state().dim == dim)
+        .await?;
+    t.loaded().await?;
+    let id = t.op("spawn core:item 8 14 8").await?;
+    t.secs(0.6).await?;
+    let line = t.op(&format!("entity {id}")).await?;
+    let v: Vec<f64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(3)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let [x, y, _]: [f64; 3] = v.try_into().map_err(|_| format!("item at {line}"))?;
+    let (dx, dy) = (x - 8.5, y - 14.0);
+    t.check(dx > 0.4 && dy < -0.8 && dx < -dy, format!("diagonal fall: dx {dx:.2} dy {dy:.2}"));
+    Ok(())
+}
