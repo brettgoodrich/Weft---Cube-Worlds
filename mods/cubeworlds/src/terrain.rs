@@ -1,10 +1,12 @@
 //! One height field on a cube of half-size `HALF`: stone inside, air outside, sea at the base radius.
 
-use base_api::blocks::{DIRT, GRASS, SAND, STONE, WATER};
+use base_api::blocks::{DIRT, SAND, STONE, WATER};
 use weft_sdk::noise::fixed;
 use weft_sdk::*;
 
 use crate::HALF;
+
+static TURF: Block = Block::named("turf");
 
 const AMP: i32 = 6;
 const SOIL: i32 = 4;
@@ -74,6 +76,18 @@ fn surface_point(f: &Face) -> (i32, i32, i32) {
     }
 }
 
+fn turf(face: &Face) -> u32 {
+    let name = match (face.axis, face.sign < 0) {
+        (0, false) => "east",
+        (0, true) => "west",
+        (1, true) => "down",
+        (2, false) => "south",
+        (2, true) => "north",
+        _ => "up",
+    };
+    TURF.with(&[("face", name)])
+}
+
 fn abs_floor(c: i32) -> i32 {
     if c >= 0 {
         c
@@ -106,7 +120,7 @@ pub fn fill(g: &mut Gen) {
         }
         return;
     }
-    let (dirt, grass, sand, water) = (DIRT.id(), GRASS.id(), SAND.id(), WATER.id());
+    let (dirt, sand, water) = (DIRT.id(), SAND.id(), WATER.id());
     let seed = g.seed();
     for z in 0..16 {
         for y in 0..16 {
@@ -119,7 +133,7 @@ pub fn fill(g: &mut Gen) {
                 let block = if face.dist > top {
                     if h < 0 && face.dist <= HALF { water } else { 0 }
                 } else if face.dist == top && h >= 0 {
-                    grass
+                    turf(&face)
                 } else if face.dist == top {
                     sand
                 } else if face.dist > top - SOIL {
