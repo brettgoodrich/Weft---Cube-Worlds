@@ -1,0 +1,15 @@
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+weft_sdk.workspace = true
+base_api.workspace = true
+
+[package]
+name = "cubeworlds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.weft]
+dist = false
