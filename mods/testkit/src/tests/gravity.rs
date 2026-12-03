@@ -37,3 +37,26 @@ pub async fn sideways_gravity(t: T) -> R {
     t.check(on_wall(pig) && pig[1] > 6.0, format!("pig rests on the east wall: {pig:?}"));
     Ok(())
 }
+
+/// The player falls onto that wall and walks along it.
+pub async fn sideways_player(t: T) -> R {
+    t.world(1).await?;
+    let dim = Dimension::lookup("testkit:sideways").ok_or("no testkit:sideways")?;
+    t.cmd("/dim testkit:sideways").await?;
+    t.until("in sideways", Duration::from_secs(20), |t| t.state().dim == dim)
+        .await?;
+    t.loaded().await?;
+    t.fill([12, 2, 2], [12, 14, 14], "base:stone").await?;
+    t.c().teleport([6.5, 8.0, 8.5]);
+    t.c().set_velocity([0.0, 0.0, 0.0]);
+    t.until("against the wall", Duration::from_secs(8), |t| t.flag(client::client_flags::ON_GROUND) && t.state().pos.x > 10.5)
+        .await?;
+    let landed = t.state().pos;
+    t.check((landed.y - 8.0).abs() < 1.0, format!("fell east, not down: {landed:?}"));
+    t.c().set_look(0.0, 0.0);
+    t.hold("core:forward", 1.0);
+    t.secs(0.4).await?;
+    let walked = t.state().pos;
+    t.check((walked.x - landed.x).abs() < 1.0 && landed.y - walked.y > 2.0, format!("walks along the wall: {landed:?} -> {walked:?}"));
+    Ok(())
+}
