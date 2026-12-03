@@ -58,6 +58,8 @@ pub struct Ask<'a> {
     pub daylight: Option<f32>,
     /// Sides named (`side(down)`) are of `state`'s own frame, turned as it is (a block's rules).
     pub own_frame: bool,
+    /// When set, a rule's "down" (`FACE_DIRS` 2) is this face instead: gravity, for a falling block.
+    pub pull_down: Option<u8>,
     pub placement: Option<(glam::IVec3, crate::world::placement::Part)>,
     /// Whether it may hold some time, not whether it does now: what changes by itself (light,
     /// time, chance, a mod's answer) is not known then.
@@ -521,10 +523,12 @@ impl Context<'_> {
             return None;
         }
         let p = self.grid_pos(a.pos);
+        let turned = |f: u8| c.states[a.state as usize].turn.face(f as usize);
+        let pull = |f: u8, turned: usize| if f == 2 { a.pull_down.map(|g| g as usize).unwrap_or(turned) } else { turned };
         let toward = |f: u8| {
-            let f = if a.own_frame && f < 6 { c.states[a.state as usize].turn.face(f as usize) } else { f as usize };
+            let face = if a.own_frame && f < 6 { pull(f, turned(f)) } else { pull(f, f as usize) };
             p + crate::world::DIRS
-                .get(f)
+                .get(face)
                 .copied()
                 .unwrap_or(glam::IVec3::ZERO)
         };
@@ -576,7 +580,7 @@ impl Context<'_> {
                     if let Some((cell, part)) = a.placement
                         && *f < 6
                     {
-                        let face = c.states[a.state as usize].turn.face(*f as usize);
+                        let face = pull(*f, turned(*f));
                         let context = &*self;
                         let accepts = |s| {
                             m.as_ref()
@@ -605,7 +609,7 @@ impl Context<'_> {
                     if let Some((cell, part)) = a.placement
                         && *f < 6
                     {
-                        let face = c.states[a.state as usize].turn.face(*f as usize);
+                        let face = pull(*f, turned(*f));
                         let context = &*self;
                         return crate::world::placement::supported(
                             c,

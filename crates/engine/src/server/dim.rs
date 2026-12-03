@@ -3570,6 +3570,17 @@ impl Dim {
             })
     }
 
+    /// The face sand should fall toward, or `None` when that is world down (the ordinary rule).
+    fn fall_face(&self, c: &Content, p: IVec3) -> Option<u8> {
+        if c.dims[self.id as usize].down.is_none() {
+            return None;
+        }
+        let axis = c
+            .gravity_at(self.id, p.as_dvec3() + DVec3::splat(0.5))
+            .and_then(crate::physics::gravity_axis)?;
+        (axis != DVec3::NEG_Y).then_some(light::axis_index(axis) as u8)
+    }
+
     /// What `state` at `p` asks its conditions about.
     /// Light counts with the daylight of the moment being caught up on, if it is one.
     fn ask_at(&self, space_id: u64, p: IVec3, state: u32) -> crate::conditions::Ask<'static> {
@@ -3592,9 +3603,10 @@ impl Dim {
     /// `part`'s neighbor rules, those at once or (`later`) those after a while: the first that
     /// holds is done. Whether one was.
     fn neighbor_rules(&mut self, space_id: u64, c: &'static Content, p: IVec3, part: u32, later: bool) -> bool {
-        let ask = self.ask_at(space_id, p, part);
+        let mut ask = self.ask_at(space_id, p, part);
         for r in &c.states[part as usize].rules {
             let When::Neighbor(d) = r.when else { continue };
+            ask.pull_down = if matches!(r.then, Then::Fall) { self.fall_face(c, p) } else { None };
             if (d > 0) == later
                 && c.acts(part, r.then)
                 && r.cond
