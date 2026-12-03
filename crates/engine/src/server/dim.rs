@@ -236,7 +236,12 @@ impl CubeMap for Cubes<'_> {
 /// open sky were above (`light::prelight`; joining the world fixes that up).
 pub fn prepare(c: &Content, dim: u32, edits: &[super::area::AreaFill], pos: IVec3, cube: &mut Cube) {
     super::area::catch_up(edits, pos, cube);
-    light::prelight(c, cube, c.dims[dim as usize].sky_light);
+    let def = &c.dims[dim as usize];
+    if def.down.is_none() {
+        light::prelight(c, cube, def.sky_light);
+    } else {
+        light::prelight_along(c, dim, pos, cube, def.sky_light);
+    }
 }
 
 pub fn generate(c: &Content, dim: u32, seed: u64, pos: IVec3) -> Cube {
@@ -851,18 +856,27 @@ impl Dim {
         for p in lives {
             self.consider(0, c, p, since);
         }
-        let mut map = Cubes(&mut self.space.cubes);
-        let mut lighter = Lighter::new(&mut map, c, def.sky_light);
-        if prelit {
-            lighter.light_prelit(pos);
-        } else {
-            lighter.light_new(pos, open_above);
-        }
-        let changed = std::mem::take(&mut lighter.changed);
+        let up = light::sky_up(c, self.id, pos);
+        let open = if up == IVec3::Y { open_above } else { light::open_sky(def, pos, up) };
+        let custom = def.down.is_some();
+        let sky_light = def.sky_light;
+        let changed = {
+            let mut map = Cubes(&mut self.space.cubes);
+            let mut lighter = Lighter::new(&mut map, c, sky_light);
+            if custom {
+                lighter.use_gravity(self.id);
+                lighter.light_gravity(pos);
+            } else if prelit {
+                lighter.light_prelit(pos);
+            } else {
+                lighter.light_new(pos, open_above);
+            }
+            std::mem::take(&mut lighter.changed)
+        };
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
             self.space.light_dirty.insert(p);
         });
-        if open_above || !def.sky_light || self.settled.contains(&(pos + IVec3::Y)) {
+        if open || !sky_light || self.settled.contains(&(pos + up)) {
             self.settle_down(pos);
         }
     }
@@ -1124,6 +1138,7 @@ impl Dim {
             }
             return Some(old);
         }
+        let dim_id = self.id;
         let space = self.space_mut(space_id);
         space.changes.push((p, state));
         space.modified.insert(cp);
@@ -1133,7 +1148,7 @@ impl Dim {
             space.grow_bounds(p, state);
             space.emitters_changed |= c.states[old as usize].light != c.states[state as usize].light;
         }
-        space.relight_at(c, def.sky_light, p, Some(old));
+        space.relight_at(c, dim_id, def.sky_light, p, Some(old));
         // The new block hears about itself too (like vanilla's onBlockAdded): a liquid starts
         // flowing, a plant without support drops, whoever set it.
         space.queue_cell(p);
@@ -1240,7 +1255,8 @@ impl Dim {
     /// those around hear of it.
     fn layout_changed(&mut self, space_id: u64, c: &Content, p: IVec3, had: &CellLayout, layout: &CellLayout) {
         let cp = cube_of(p);
-        let sky = c.dims[self.id as usize].sky_light;
+        let dim_id = self.id;
+        let sky = c.dims[dim_id as usize].sky_light;
         let space = self.space_mut(space_id);
         space.extra_changes.push((p, layout.clone()));
         space.modified.insert(cp);
@@ -1253,7 +1269,7 @@ impl Dim {
         let new_light = layout.light(c, main);
         if !old_light.same_light(&new_light) {
             space.emitters_changed |= space.finite && old_light.light != new_light.light;
-            space.relight_at(c, sky, p, None);
+            space.relight_at(c, dim_id, sky, p, None);
         }
         space.queue_cell(p);
     }
@@ -4603,11 +4619,17 @@ impl Dim {
     /// Marks `pos` and the loaded cubes below it settled: nothing above will ever bring sky
     /// light (it is not going to be loaded), so their light is final as it is.
     pub fn settle_down(&mut self, pos: IVec3) {
+        let c = crate::content::content();
+        let straight = c.dims[self.id as usize].down.is_none();
         let mut p = pos;
         while self.space.cubes.contains_key(&p) && self.settled.insert(p) {
             self.settled_gen += 1;
             self.newly_settled.push(p);
-            p -= IVec3::Y;
+            if straight {
+                p -= IVec3::Y;
+            } else {
+                p -= light::sky_up(c, self.id, p);
+            }
         }
     }
 

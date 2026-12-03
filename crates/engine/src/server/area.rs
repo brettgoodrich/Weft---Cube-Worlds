@@ -557,6 +557,10 @@ fn run_light_jobs(
     jobs: Vec<LightJob>,
 ) {
     let def = &c.dims[dim as usize];
+    if def.down.is_some() {
+        gravity_light_jobs(c, dim, def.sky_light, cubes, dirty, jobs);
+        return;
+    }
     let mut columns: FxHashMap<IVec2, Vec<LightJob>> = FxHashMap::default();
     for job in jobs {
         let p = job.pos();
@@ -631,6 +635,37 @@ pub fn relight_anew(c: &'static Content, dim: u32, cubes: &mut FxHashMap<IVec3, 
         .map(|&cp| LightJob::New(cp, crate::world::light::open_above(def, cp.y)))
         .collect();
     run_light_jobs(c, dim, cubes, dirty, jobs);
+}
+
+fn gravity_light_jobs(
+    c: &'static Content,
+    dim: u32,
+    sky: bool,
+    cubes: &mut FxHashMap<IVec3, Arc<Cube>>,
+    dirty: &mut FxHashSet<IVec3>,
+    jobs: Vec<LightJob>,
+) {
+    struct All<'a>(&'a mut FxHashMap<IVec3, Arc<Cube>>);
+    impl crate::world::light::CubeMap for All<'_> {
+        fn cube(&self, p: IVec3) -> Option<&Cube> {
+            self.0.get(&p).map(|a| &**a)
+        }
+        fn cube_mut(&mut self, p: IVec3) -> Option<&mut Cube> {
+            self.0.get_mut(&p).map(Arc::make_mut)
+        }
+    }
+    let mut order: Vec<IVec3> = jobs.into_iter().map(|j| j.pos()).collect();
+    order.sort_by_key(|p| {
+        let up = crate::world::light::sky_up(c, dim, *p);
+        -up.dot(*p)
+    });
+    order.dedup();
+    let mut map = All(cubes);
+    let mut lighter = Lighter::new(&mut map, c, sky).with_dim(dim);
+    for cp in order {
+        lighter.light_gravity(cp);
+    }
+    dirty.extend(lighter.changed);
 }
 
 /// Light once per cube, the changed ones and those around them (light reaches 15 blocks:
