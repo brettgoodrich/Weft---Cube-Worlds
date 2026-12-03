@@ -15,6 +15,17 @@ use crate::world::DIRS;
 /// North, east, south, west: vanilla's horizontal order, which decides ties.
 const HORIZONTAL: [IVec3; 4] = [IVec3::new(0, 0, -1), IVec3::new(1, 0, 0), IVec3::new(0, 0, 1), IVec3::new(-1, 0, 0)];
 
+/// The four directions across the plane perpendicular to `down`. Straight down keeps `HORIZONTAL`.
+fn flow_sides(down: IVec3) -> [IVec3; 4] {
+    if down.y != 0 {
+        HORIZONTAL
+    } else if down.x != 0 {
+        [IVec3::new(0, 0, -1), IVec3::Y, IVec3::new(0, 0, 1), IVec3::NEG_Y]
+    } else {
+        [IVec3::NEG_Y, IVec3::X, IVec3::Y, IVec3::NEG_X]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Fluid {
     id: u16,
@@ -78,7 +89,7 @@ impl Dim {
     fn new_liquid(&self, space_id: u64, c: &Content, p: IVec3, l: u16, down: IVec3) -> Option<u32> {
         let def = &c.liquids[l as usize];
         let (mut max, mut sources) = (0, 0);
-        for d in HORIZONTAL {
+        for d in flow_sides(down) {
             if let Some(f) = self
                 .fluid_towards(space_id, c, p + d, -d)
                 .filter(|f| f.id == l)
@@ -142,7 +153,7 @@ impl Dim {
 
     fn slope_distance(&self, space_id: u64, c: &Content, p: IVec3, depth: u32, from: IVec3, l: u16, down: IVec3) -> u32 {
         let mut min = 1000;
-        for d in HORIZONTAL {
+        for d in flow_sides(down) {
             if d == from {
                 continue;
             }
@@ -163,7 +174,7 @@ impl Dim {
     fn spread_dirs(&self, space_id: u64, c: &Content, p: IVec3, l: u16, down: IVec3) -> Vec<(IVec3, u32)> {
         let mut min = 1000;
         let mut out = Vec::new();
-        for d in HORIZONTAL {
+        for d in flow_sides(down) {
             let n = p + d;
             if !self.passes(space_id, c, n, l) {
                 continue;
@@ -194,11 +205,24 @@ impl Dim {
         }
     }
 
+    /// Where a liquid falls here: gravity, or straight down when the dimension sets none.
+    fn flow_down(&self, c: &Content, p: IVec3, rises: bool) -> IVec3 {
+        let axis = if c.dims[self.id as usize].down.is_none() {
+            DVec3::NEG_Y
+        } else {
+            c.gravity_at(self.id, p.as_dvec3() + DVec3::splat(0.5))
+                .and_then(crate::physics::gravity_axis)
+                .unwrap_or(DVec3::NEG_Y)
+        };
+        let axis = if rises { -axis } else { axis };
+        IVec3::new(axis.x as i32, axis.y as i32, axis.z as i32)
+    }
+
     /// The scheduled tick of a liquid block.
     pub(super) fn liquid_tick(&mut self, space_id: u64, c: &'static Content, p: IVec3, state: u32) {
         let Some(mut f) = decode(c, state) else { return };
         let def = &c.liquids[f.id as usize];
-        let down = if def.rises { IVec3::Y } else { IVec3::NEG_Y };
+        let down = self.flow_down(c, p, def.rises);
         if !f.source {
             match self.new_liquid(space_id, c, p, f.id, down) {
                 None => {
@@ -218,7 +242,7 @@ impl Dim {
                 .new_liquid(space_id, c, below, f.id, down)
                 .unwrap_or(encode(def, 8, true));
             self.spread_to(space_id, c, below, state);
-            let sources = HORIZONTAL
+            let sources = flow_sides(down)
                 .iter()
                 .filter(|&&d| {
                     self.fluid(space_id, c, p + d)
@@ -373,5 +397,25 @@ impl Dim {
             })
             .collect();
         crate::physics::pick(c, self.space(space_id), &structures, from, dir, max, flags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straight_down_keeps_the_horizontal_order() {
+        assert_eq!(flow_sides(IVec3::NEG_Y), HORIZONTAL);
+        assert_eq!(flow_sides(IVec3::Y), HORIZONTAL);
+    }
+
+    #[test]
+    fn sideways_flow_stays_in_the_perpendicular_plane() {
+        let sides = flow_sides(IVec3::X);
+        assert!(sides.iter().all(|d| d.x == 0 && d.length_squared() == 1));
+        assert_eq!(sides.len(), 4);
+        let back = flow_sides(IVec3::NEG_Z);
+        assert!(back.iter().all(|d| d.z == 0));
     }
 }
