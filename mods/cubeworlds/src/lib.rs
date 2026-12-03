@@ -11,8 +11,25 @@ use weft_sdk::*;
 declare_mod!(deps: ["base"], init: init);
 
 static PLANET: Dimension = Dimension::named("planet");
+static TURF: Block = Block::named("turf");
 
 fn init(r: &mut Registry) {
+    r.block(&TURF)
+        .texture("base:dirt")
+        .top("base:grass_top")
+        .tint_kind(&tints::GRASS)
+        .sides("base:dirt")
+        .layer("base:grass_side_overlay")
+        .tint_kind(&tints::GRASS)
+        .sound_group("grass")
+        .hardness(0.6)
+        .mined_by("shovel", tool_tier::HAND)
+        .drops("base:dirt", 1)
+        .prop("face", ["up", "down", "north", "south", "west", "east"])
+        .states(|p, s| {
+            let dir = Dir::from_name(p.get("face")).unwrap_or(Dir::Up);
+            s.orientation(Orientation::up(dir))
+        });
     r.dimension(&PLANET)
         .bare()
         .height_cubes(-16, 16)
