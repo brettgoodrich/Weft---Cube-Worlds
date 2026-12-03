@@ -327,7 +327,8 @@ impl Server {
                     return;
                 }
                 // On a body: where the client has the player on it, on the body as it is here.
-                let dim = &self.dims[self.players[pi].dim as usize];
+                let dim_id = self.players[pi].dim;
+                let dim = &self.dims[dim_id as usize];
                 let on = frame.filter(|f| f.1.is_finite()).and_then(|(b, rel)| {
                     dim.entity_region_ref(b)
                         .and_then(|r| r.entities.get(b))
@@ -359,14 +360,28 @@ impl Server {
                 let dry = r.dry_volumes();
                 let bodies = r.contact_bodies(c);
                 let seen = crate::physics::ObservedCells { cells: super::space::CubeCells(&r.space.cubes), dry: &dry, bodies: &bodies };
-                let here = crate::physics::around(c, &seen, pos, dims.height, dims.half_width);
+                let down = c.gravity_at(dim_id, pos);
+                let here = if let Some(frame) = down.and_then(crate::physics::gravity_frame) {
+                    let turned = crate::physics::TurnedCells { inner: &seen, frame };
+                    crate::physics::around(c, &turned, frame.to_local(pos), dims.height, dims.half_width)
+                } else {
+                    crate::physics::around(c, &seen, pos, dims.height, dims.half_width)
+                };
+                let (fall_dy, falling) = match down {
+                    Some(d) if d == DVec3::NEG_Y => (walked.y, -walked.y),
+                    Some(d) => (-walked.dot(d), walked.dot(d)),
+                    None => (0.0, 0.0),
+                };
                 let Some(e) = r.entities.get_mut(entity) else { return };
-                let splash = entity::splashes(e.in_liquid, here.in_liquid, -walked.y).then_some(e.pos);
-                let fell = entity::track_fall(&mut e.fall, walked.y, on_ground, here.in_liquid || here.climbing);
+                let splash = entity::splashes(e.in_liquid, here.in_liquid, falling).then_some(e.pos);
+                let fell = entity::track_fall(&mut e.fall, fall_dy, on_ground, here.in_liquid || here.climbing);
                 e.sprinting = sprint;
                 e.flying = flying;
                 e.jumped |= jumped;
-                e.moved = walked.with_y(0.0).length() as f32;
+                e.moved = match down {
+                    Some(d) if d != DVec3::NEG_Y => (walked - d * walked.dot(d)).length() as f32,
+                    _ => walked.with_y(0.0).length() as f32,
+                };
                 e.pos = pos;
                 e.vel = vel;
                 e.frame = on.map(|o| o.0);

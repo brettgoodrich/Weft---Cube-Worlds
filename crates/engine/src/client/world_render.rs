@@ -162,6 +162,8 @@ pub struct Camera {
     pub pos: DVec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// World up for this view. `Y` until gravity isn't.
+    pub up: Vec3,
     pub fov: f32,
     /// Walking sway in view space: offset, roll and extra pitch (vanilla's view bobbing).
     pub bob: (Vec3, f32, f32),
@@ -179,7 +181,8 @@ impl Camera {
     }
 
     pub fn view(&self) -> Mat4 {
-        self.bobbing() * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y)
+        let up = if self.up.length_squared() < 1e-8 { Vec3::Y } else { self.up };
+        self.bobbing() * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward(), up)
     }
 
     pub fn proj(&self, aspect: f32) -> Mat4 {

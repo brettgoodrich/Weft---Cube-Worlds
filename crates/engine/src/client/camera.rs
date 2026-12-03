@@ -60,7 +60,7 @@ impl Default for Cameras {
             since: 0.0,
             first: true,
             blend: None,
-            shown: Camera { pos: DVec3::ZERO, yaw: 0.0, pitch: 0.0, fov: 70.0, bob: (glam::Vec3::ZERO, 0.0, 0.0) },
+            shown: Camera { pos: DVec3::ZERO, yaw: 0.0, pitch: 0.0, up: glam::Vec3::Y, fov: 70.0, bob: (glam::Vec3::ZERO, 0.0, 0.0) },
             lod_fov: 70.0,
             asked: None,
         }
@@ -326,10 +326,12 @@ impl Client {
             cams.pose.pos = pos.to_array().into();
         }
         let effects = m.has(cf::EFFECTS);
+        let up = physics::gravity_frame(self.player.down).map_or(glam::Vec3::Y, |frame| frame.vector_to_world(DVec3::Y).as_vec3());
         let mut cam = Camera {
             pos,
             yaw: pose.yaw,
             pitch: pose.pitch,
+            up,
             fov: self.base_camera_fov() * self.player.zoom * pose.fov,
             bob: (glam::Vec3::ZERO, pose.roll, 0.0),
         };
@@ -351,6 +353,7 @@ impl Client {
                     pos: f.pos.lerp(cam.pos, k as f64),
                     yaw: lerp_angle(f.yaw, cam.yaw, k),
                     pitch: f.pitch + (cam.pitch - f.pitch) * k,
+                    up: f.up.lerp(cam.up, k),
                     fov: f.fov + (cam.fov - f.fov) * k,
                     bob: (f.bob.0.lerp(cam.bob.0, k), f.bob.1 + (cam.bob.1 - f.bob.1) * k, f.bob.2 + (cam.bob.2 - f.bob.2) * k),
                 };

@@ -2391,6 +2391,7 @@ mod tests {
             pos: DVec3::new(0.0, 100.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,
+            up: glam::Vec3::Y,
             fov,
             bob: (glam::Vec3::ZERO, 0.0, 0.0),
         };

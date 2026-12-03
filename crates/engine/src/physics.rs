@@ -172,6 +172,33 @@ pub fn look_dir(yaw: f32, pitch: f32) -> DVec3 {
     DVec3::new(-sy * cp, sp, -cy * cp)
 }
 
+/// `look_dir` undone. A zero vector looks north, level.
+pub fn look_angles(dir: DVec3) -> (f32, f32) {
+    let dir = if dir.length_squared() < 1e-12 { DVec3::NEG_Z } else { dir.normalize() };
+    let pitch = (dir.y as f32).asin().clamp(-1.55, 1.55);
+    let yaw = (-dir.x).atan2(-dir.z) as f32;
+    (yaw, pitch)
+}
+
+/// `look_dir(yaw, pitch)` taken out of a gravity frame. `None` leaves it in world axes.
+pub fn world_look(yaw: f32, pitch: f32, frame: Option<Transform>) -> DVec3 {
+    let local = look_dir(yaw, pitch);
+    match frame {
+        Some(frame) => frame.vector_to_world(local),
+        None => local,
+    }
+}
+
+/// The same look, written in `to`'s yaw and pitch.
+pub fn rebase_look(yaw: f32, pitch: f32, from: Option<Transform>, to: Option<Transform>) -> (f32, f32) {
+    let world = world_look(yaw, pitch, from);
+    let local = match to {
+        Some(frame) => frame.vector_to_local(world),
+        None => world,
+    };
+    look_angles(local)
+}
+
 /// A walker's jump, blocks per tick.
 pub const JUMP: f64 = 0.42;
 
@@ -2234,6 +2261,27 @@ mod knock_tests {
             let back = frame.to_local(frame.to_world(p.as_dvec3() + 0.5));
             assert!((back - (p.as_dvec3() + 0.5)).length() < 1e-9);
         }
+    }
+
+    #[test]
+    fn look_angles_undo_look_dir() {
+        for yaw in [-2.0, -0.4, 0.0, 1.2, 3.0] {
+            for pitch in [-1.2, -0.3, 0.0, 0.7, 1.4] {
+                let (y, p) = look_angles(look_dir(yaw, pitch));
+                assert!((y - yaw).abs() < 1e-5 && (p - pitch).abs() < 1e-5, "{yaw},{pitch} -> {y},{p}");
+            }
+        }
+    }
+
+    #[test]
+    fn rebase_look_roundtrips_through_a_sideways_frame() {
+        let side = gravity_frame(DVec3::X);
+        let (yaw, pitch) = (0.4, -0.25);
+        let turned = rebase_look(yaw, pitch, None, side);
+        let back = rebase_look(turned.0, turned.1, side, None);
+        assert!((back.0 - yaw).abs() < 1e-5 && (back.1 - pitch).abs() < 1e-5, "back to {back:?}");
+        let world = world_look(turned.0, turned.1, side);
+        assert!((world - look_dir(yaw, pitch)).length() < 1e-6);
     }
 }
 
