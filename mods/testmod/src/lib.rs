@@ -22,6 +22,7 @@ mod mace;
 mod riding;
 mod scoped_blaster;
 mod senses;
+mod sideways;
 mod torch_shy;
 
 use weft_sdk::terrain::*;
@@ -548,6 +549,8 @@ fn init(r: &mut Registry) {
     r.command("tagbench", "[millions:int]", tag_bench);
     // The engine's /gizmo suggests this mod's group too.
     r.gizmo_group(&ENERGY_GIZMOS);
+
+    sideways::register(r);
 
     r.dimension(&VOID)
         .generator(island)
