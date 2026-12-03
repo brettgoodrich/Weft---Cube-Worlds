@@ -836,6 +836,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubeworlds"
+version = "26.11.8"
+dependencies = [
+ "base_api",
+ "weft_sdk",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
