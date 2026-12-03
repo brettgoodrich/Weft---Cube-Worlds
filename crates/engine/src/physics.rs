@@ -434,7 +434,30 @@ pub(crate) fn gravity_axis(dir: DVec3) -> Option<DVec3> {
     Some(if axis == DVec3::ZERO { DVec3::NEG_Y } else { axis })
 }
 
-/// Local space where local −Y is `down`, or `None` when that is already world −Y.
+/// Turn `current` toward `target` (both directions). A short step, mostly there in about half a second.
+pub fn ease_dir(current: DVec3, target: DVec3, dt: f64) -> DVec3 {
+    let target = if target.length_squared() < 1e-12 { DVec3::Y } else { target.normalize() };
+    let current = if current.length_squared() < 1e-12 { target } else { current.normalize() };
+    let dot = current.dot(target).clamp(-1.0, 1.0);
+    if dot > 1.0 - 1e-8 {
+        return target;
+    }
+    let t = (1.0 - (-dt / 0.18).exp()).clamp(0.0, 1.0);
+    let theta = dot.acos();
+    let s = theta.sin();
+    if s < 1e-6 {
+        return target;
+    }
+    ((theta * (1.0 - t)).sin() * current + (theta * t).sin() * target) / s
+}
+
+/// Share of `down` along local −Y, and the rest in the horizontal plane. Straight down is `(1, 0)`.
+pub(crate) fn gravity_tilt(down: DVec3) -> (f64, DVec3) {
+    let down = if down.length_squared() < 1e-12 { DVec3::NEG_Y } else { down.normalize() };
+    ((-down.y).clamp(0.0, 1.0), DVec3::new(down.x, 0.0, down.z))
+}
+
+/// Local space where local −Y is the nearest axis of `down`, or `None` when that is already world −Y.
 pub(crate) fn gravity_frame(down: DVec3) -> Option<Transform> {
     let down = gravity_axis(down)?;
     if down == DVec3::NEG_Y {
@@ -2224,6 +2247,27 @@ mod knock_tests {
         assert!((d.height - 1.5).abs() < 1e-5 && (d.eye - 1.27).abs() < 1e-5);
         let d = posed(EntitySize { width: 1.2, height: 3.6, eye: 3.24 }, Pose::CROUCH);
         assert!((d.height - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gravity_tilt_keeps_straight_down_and_splits_a_diagonal() {
+        let (along, tangent) = gravity_tilt(DVec3::NEG_Y);
+        assert_eq!(along, 1.0);
+        assert_eq!(tangent, DVec3::ZERO);
+        let down = DVec3::new(1.0, -2.0, 0.0).normalize();
+        let (along, tangent) = gravity_tilt(down);
+        let back = DVec3::new(tangent.x, -along, tangent.z);
+        assert!((back - down).length() < 1e-9, "{back} != {down}");
+        assert!(along > tangent.x && tangent.x > 0.0);
+    }
+
+    #[test]
+    fn ease_dir_holds_up_and_rolls_partway() {
+        assert_eq!(ease_dir(DVec3::Y, DVec3::Y, 0.05), DVec3::Y);
+        let stepped = ease_dir(DVec3::Y, DVec3::NEG_X, 0.05);
+        let toward = stepped.normalize().dot(DVec3::NEG_X);
+        assert!(toward > 0.05 && toward < 0.6, "{toward}");
+        assert!(stepped.dot(DVec3::Y) > 0.7);
     }
 
     #[test]

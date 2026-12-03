@@ -326,7 +326,7 @@ impl Client {
             cams.pose.pos = pos.to_array().into();
         }
         let effects = m.has(cf::EFFECTS);
-        let up = physics::gravity_frame(self.player.down).map_or(glam::Vec3::Y, |frame| frame.vector_to_world(DVec3::Y).as_vec3());
+        let up = self.player.view_up.as_vec3();
         let mut cam = Camera {
             pos,
             yaw: pose.yaw,

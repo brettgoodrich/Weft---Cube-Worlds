@@ -1157,13 +1157,14 @@ pub fn step(
         return out;
     }
     let gravity = if down.is_none() { 0.0 } else { gravity };
-    if let Some(frame) = down.and_then(physics::gravity_frame) {
-        return step_in_frame(c, e, gravity, frame, block, bodies);
+    let pull = down.unwrap_or(DVec3::NEG_Y);
+    if let Some(frame) = physics::gravity_frame(pull) {
+        return step_in_frame(c, e, gravity, pull, frame, block, bodies);
     }
-    step_physics(c, e, gravity, block, bodies)
+    step_physics(c, e, gravity, pull, block, bodies)
 }
 
-fn step_physics(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cells, bodies: &[physics::Body]) -> Stepped {
+fn step_physics(c: &Content, e: &mut Entity, gravity: f64, pull: DVec3, block: &impl physics::Cells, bodies: &[physics::Body]) -> Stepped {
     const DT: f64 = crate::world::TICK;
     let k = &c.game.entities[e.kind as usize];
     let mut out = Stepped { land: None, crushed: Vec::new() };
@@ -1229,13 +1230,19 @@ fn step_physics(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics:
             ctl.sprint = swimming;
         }
     }
+    let g = if k.is(ef::NO_GRAVITY) && !falls { 0.0 } else { physics::gravity_per_tick(gravity) * e.moves.gravity };
+    let straight = pull == DVec3::NEG_Y;
+    let (along, tangent) = if straight { (1.0, DVec3::ZERO) } else { physics::gravity_tilt(pull) };
     let frame = physics::Frame {
         half_width: hw,
         height: h,
-        gravity: if k.is(ef::NO_GRAVITY) && !falls { 0.0 } else { physics::gravity_per_tick(gravity) * e.moves.gravity },
+        gravity: if straight { g } else { g * along },
         moves: physics::Moves { step: if e.item.is_empty() { e.moves.step } else { 0.0 }, ..e.moves },
     };
     let mut v = e.vel * DT;
+    if !straight {
+        v += tangent * g;
+    }
     if e.kind == c.game.item_kind {
         v += physics::liquid_current(c, block, physics::Aabb::around(e.pos, hw, h)) * 0.0225;
     }
@@ -1262,6 +1269,7 @@ fn step_in_frame(
     c: &Content,
     e: &mut Entity,
     gravity: f64,
+    pull: DVec3,
     frame: physics::Transform,
     block: &impl physics::Cells,
     bodies: &[physics::Body],
@@ -1277,7 +1285,7 @@ fn step_in_frame(
     }
     let local: Vec<physics::Body> = bodies.iter().map(|b| b.to_frame(frame)).collect();
     let cells = physics::TurnedCells { inner: block, frame };
-    let out = step_physics(c, e, gravity, &cells, &local);
+    let out = step_physics(c, e, gravity, frame.vector_to_local(pull), &cells, &local);
     e.pos = frame.to_world(e.pos);
     e.vel = frame.vector_to_world(e.vel);
     out

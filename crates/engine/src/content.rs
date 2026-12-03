@@ -1732,8 +1732,7 @@ pub(crate) struct DownArgs {
 }
 
 impl Content {
-    /// Pull at `pos`: a unit axis, or `None` for space. A supplied direction is taken to the
-    /// nearest axis (ties keep Y, then X, then Z). No field: straight down.
+    /// Pull at `pos`: a unit direction, or `None` for space. No field: straight down.
     pub fn gravity_at(&self, dim: u32, pos: glam::DVec3) -> Option<glam::DVec3> {
         let Some(def) = self.dims.get(dim as usize) else {
             return Some(glam::DVec3::NEG_Y);
@@ -1745,7 +1744,9 @@ impl Content {
         if !crate::host::invoke(owner, cb, &mut args) {
             return Some(glam::DVec3::NEG_Y);
         }
-        crate::physics::gravity_axis(glam::DVec3::from(args.dir))
+        let v = glam::DVec3::from(args.dir);
+        let len2 = v.length_squared();
+        if len2 < 1e-12 { None } else { Some(v / len2.sqrt()) }
     }
 }
 

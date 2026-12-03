@@ -50,6 +50,8 @@ pub struct LocalPlayer {
     pub vel: DVec3,
     /// Axis things fall along here. −Y until a dimension says otherwise.
     pub down: DVec3,
+    /// Up the camera has rolled to. Eases toward `-down`.
+    pub view_up: DVec3,
     /// Position at the previous physics tick.
     pub prev: DVec3,
     pub yaw: f32,
@@ -1179,6 +1181,7 @@ impl Client {
                 pos: DVec3::new(0.0, 80.0, 0.0),
                 vel: DVec3::ZERO,
                 down: DVec3::NEG_Y,
+                view_up: DVec3::Y,
                 prev: DVec3::new(0.0, 80.0, 0.0),
                 yaw: 0.0,
                 pitch: 0.0,
@@ -1704,6 +1707,10 @@ impl Client {
         let fov_target = 1.0 + wider * self.fov_effects;
         self.player.fov_mul += (fov_target - self.player.fov_mul) * k as f32;
         self.player.zoom += (self.attribute(crate::registry::attr::FOV) - self.player.zoom) * k as f32;
+        let target = content()
+            .gravity_at(self.world.dim, self.player.pos)
+            .map_or(DVec3::Y, |d| -d);
+        self.player.view_up = physics::ease_dir(self.player.view_up, target, dt);
         self.camera_keys(input);
     }
 
@@ -1834,12 +1841,14 @@ impl Client {
                 let sampled = c.gravity_at(world.dim, self.player.pos);
                 let down = sampled.unwrap_or(DVec3::NEG_Y);
                 let gravity = if sampled.is_none() { 0.0 } else { c.dims[world.dim as usize].gravity as f64 };
-                if down != self.player.down {
-                    let from = physics::gravity_frame(self.player.down);
-                    let to = physics::gravity_frame(down);
+                let axis = physics::gravity_axis(down).unwrap_or(DVec3::NEG_Y);
+                let prev = physics::gravity_axis(self.player.down).unwrap_or(DVec3::NEG_Y);
+                if axis != prev {
+                    let from = physics::gravity_frame(prev);
+                    let to = physics::gravity_frame(axis);
                     (self.player.yaw, self.player.pitch) = physics::rebase_look(self.player.yaw, self.player.pitch, from, to);
-                    self.player.down = down;
                 }
+                self.player.down = down;
                 // Solid bodies at this step (predicted like the server moves them) and soft
                 // ones nudging the player aside.
                 self.body_clock += STEP;
@@ -3448,14 +3457,11 @@ impl Client {
             }
             _ => DVec3::ZERO,
         };
-        let (yaw, pitch, up) = match physics::gravity_frame(self.player.down) {
-            Some(frame) => {
-                let look = physics::world_look(self.player.yaw, self.player.pitch, Some(frame));
-                let (yaw, pitch) = physics::look_angles(look);
-                (yaw, pitch, frame.vector_to_world(DVec3::Y))
-            }
-            None => (self.player.yaw, self.player.pitch, DVec3::Y),
+        let (yaw, pitch) = match physics::gravity_frame(self.player.down) {
+            Some(frame) => physics::look_angles(physics::world_look(self.player.yaw, self.player.pitch, Some(frame))),
+            None => (self.player.yaw, self.player.pitch),
         };
+        let up = self.player.view_up;
         Camera {
             pos: self.smooth_pos() + up * self.player.eye + pillow,
             yaw,
@@ -3468,8 +3474,7 @@ impl Client {
 
     /// The liquid the eyes are in.
     fn eye_liquid(&self) -> Option<u16> {
-        let up = physics::gravity_frame(self.player.down).map_or(DVec3::Y, |frame| frame.vector_to_world(DVec3::Y));
-        self.visible_liquid(self.smooth_pos() + up * self.player.eye)
+        self.visible_liquid(self.smooth_pos() + self.player.view_up * self.player.eye)
     }
 
     fn visible_liquid(&self, point: DVec3) -> Option<u16> {
@@ -4029,15 +4034,30 @@ fn advance_swing(swing: &mut Option<f32>, dt: f32) {
 use crate::physics::angle_diff;
 
 fn step_player_in_frame(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, gravity: f64, bodies: &[physics::Body]) {
-    let Some(frame) = physics::gravity_frame(p.down).filter(|_| p.forced.is_none()) else {
-        step_player(p, input, block, gravity, bodies);
+    let down = p.down;
+    let frame = physics::gravity_frame(down).filter(|_| p.forced.is_none());
+    let pull = frame
+        .map(|frame| frame.vector_to_local(down))
+        .unwrap_or(down);
+    let straight = pull == DVec3::NEG_Y;
+    let (along, tangent) = if straight { (1.0, DVec3::ZERO) } else { physics::gravity_tilt(pull) };
+    let scaled = if straight { gravity } else { gravity * along };
+    let slide = |p: &mut LocalPlayer| {
+        if !straight && !p.flying && !p.noclip {
+            p.vel += tangent * physics::gravity_per_tick(gravity) * p.moves.gravity;
+        }
+    };
+    let Some(frame) = frame else {
+        slide(p);
+        step_player(p, input, block, scaled, bodies);
         return;
     };
     p.pos = frame.to_local(p.pos);
     p.vel = frame.vector_to_local(p.vel);
+    slide(p);
     let local: Vec<physics::Body> = bodies.iter().map(|b| b.to_frame(frame)).collect();
     let cells = physics::TurnedCells { inner: block, frame };
-    step_player(p, input, &cells, gravity, &local);
+    step_player(p, input, &cells, scaled, &local);
     p.pos = frame.to_world(p.pos);
     p.vel = frame.vector_to_world(p.vel);
 }

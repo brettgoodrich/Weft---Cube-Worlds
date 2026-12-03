@@ -3255,7 +3255,8 @@ impl DimensionBuilder<'_> {
     }
     /// Where things fall at a point, in blocks. Any length; a zero vector or `None` is space
     /// (nothing pulls). Without one, straight down everywhere. The same point must always give
-    /// the same direction. The engine follows the nearest axis.
+    /// the same direction. Collision stands on the nearest axis; the rest of the pull slides
+    /// along that surface.
     pub fn down(self, f: impl Fn(abi::Vec3) -> Option<abi::Vec3> + Send + Sync + 'static) -> Self {
         self.set(
             &crate::comps::dimension::DOWN,
