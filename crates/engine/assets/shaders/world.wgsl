@@ -140,6 +140,39 @@ fn finish(local: vec3<f32>, origin: vec4<i32>) -> vec4<f32> {
     return vec4(pos, 1.0);
 }
 
+fn gravity_up_vec() -> vec3<f32> {
+    let u = scene.gravity_up.xyz;
+    if dot(u, u) < 0.5 {
+        return vec3(0.0, 1.0, 0.0);
+    }
+    return normalize(u);
+}
+
+fn axis_of(i: u32) -> vec3<f32> {
+    switch i {
+        case 0u: { return vec3(-1.0, 0.0, 0.0); }
+        case 1u: { return vec3(1.0, 0.0, 0.0); }
+        case 2u: { return vec3(0.0, -1.0, 0.0); }
+        case 3u: { return vec3(0.0, 1.0, 0.0); }
+        case 4u: { return vec3(0.0, 0.0, -1.0); }
+        default: { return vec3(0.0, 0.0, 1.0); }
+    }
+}
+
+// Vanilla's shade in a frame whose up is `up`. +Y is `normal_shade`.
+fn shade_of(n: vec3<f32>, up: vec3<f32>) -> f32 {
+    if up.y > 0.999 {
+        return normal_shade(n);
+    }
+    let hint = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(up.y) > 0.9);
+    let east = normalize(hint - up * dot(hint, up));
+    let north = cross(east, up);
+    let x = dot(n, east);
+    let y = dot(n, up);
+    let z = dot(n, north);
+    return x * x * 0.6 + z * z * 0.8 + y * y * select(0.5, 1.0, y > 0.0);
+}
+
 fn face_vertex(vi: u32, ii: u32) -> VOut {
     let f = vi / 4u;
     let w0 = records[f * 4u];
@@ -179,13 +212,16 @@ fn face_vertex(vi: u32, ii: u32) -> VOut {
         tint = tint_color(tint_kind, w1 >> FACE_BIOME_SHIFT, o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
     }
     out.tint = tint;
+    let up_code = face_up(w0);
     var shade = SHADE[dir];
     var normal = FACE_DIRS[dir];
     if origins[ii].w != 0 {
         normal = quat_vector(body_rotations[origins[ii].w], normal);
-        shade = normal_shade(normal);
+        shade = shade_of(normal, gravity_up_vec());
+    } else if up_code != 0u {
+        shade = shade_of(normal, axis_of(up_code - 1u));
     }
-    out.flags = surface_normal_bits(normal);
+    out.flags = surface_normal_bits(normal) | (up_code << 2u);
     out.color = tint * shade * AO[a[c]];
     return out;
 }
@@ -207,7 +243,7 @@ fn quad_vertex(vi: u32, ii: u32) -> VOut {
         n = quat_vector(body_rotations[origins[ii].w], n);
     }
     // Face shading blended by normal; plants opt out like vanilla's crossed squares.
-    var shade = normal_shade(n);
+    var shade = shade_of(n, gravity_up_vec());
     if ((uvw >> QUAD_TINT_SHIFT) & QUAD_FLAT) != 0u {
         shade = 1.0;
     }
@@ -305,11 +341,21 @@ fn fs_sun_cutout(in: SunOut) {
     }
 }
 
+fn local_day(up_code: u32) -> f32 {
+    if up_code == 0u {
+        return scene.params.z;
+    }
+    let sun = scene.sun.xyz;
+    let s = select(sun, vec3(0.0, 1.0, 0.0), dot(sun, sun) < 1e-6);
+    let h = dot(normalize(s), axis_of(up_code - 1u));
+    return clamp(h * 2.0 + 0.5, 0.0, 1.0);
+}
+
 fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     if any(abs(in.clip_cube) > vec3(0.5)) { discard; }
     let normal = unpack4x8snorm(in.flags >> 8u).xyz;
     let sunlight = scene.environment.x * sun_visibility(scene, in.rel, in.light.x, normal);
-    let lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, sunlight);
+    let lit_color = lightmap(in.light, local_day((in.flags >> 2u) & 7u), scene.light.x, scene.light.y, scene.light.w, sunlight);
     var light = in.color * min(vec3(1.0), lit_color + lightning_ground(scene, in.rel, in.light.x));
     // Glowing texels are lifted towards full brightness by their mask: lit = albedo * max(light,
     // emission), so they stay their own (tinted, unshaded) color in the dark.

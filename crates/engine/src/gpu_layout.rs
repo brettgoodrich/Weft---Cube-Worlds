@@ -45,6 +45,9 @@ shared! {
         Z_SHIFT = 8,
         DIR_SHIFT = 12,
         DIR_MASK = 7,
+        /// Local up, when it is not +Y: one bit here and two at bits 30..31, storing the axis plus one.
+        UP_LO_SHIFT = 15,
+        UP_HI_SHIFT = 30,
         AO_SHIFT = 16,
         AO_MASK = 3,
         TINT_SHIFT = 24,
@@ -361,6 +364,13 @@ pub fn face_dir(f: &[u32; 4]) -> usize {
     ((f[0] >> face::DIR_SHIFT) & face::DIR_MASK) as usize
 }
 
+/// Bits that name a face's local up (`FACE_DIRS` index). Zero when that up is +Y.
+#[inline]
+pub fn face_up_bits(axis: u32) -> u32 {
+    let v = axis + 1;
+    ((v & 1) << face::UP_LO_SHIFT) | ((v >> 1) << face::UP_HI_SHIFT)
+}
+
 /// Corner light of a face or quad from a cell's light (8 bits per channel), 0..15 each.
 #[inline]
 pub fn corner_light(channels: [u32; 4]) -> u32 {
@@ -497,6 +507,9 @@ fn records() -> String {
         "    return vec3<f32>(f32(w0 & FACE_POS_MASK), f32((w0 >> FACE_Y_SHIFT) & FACE_POS_MASK), f32((w0 >> FACE_Z_SHIFT) & FACE_POS_MASK));\n",
         "}\n",
         "fn face_dir(w0: u32) -> u32 {\n    return (w0 >> FACE_DIR_SHIFT) & FACE_DIR_MASK;\n}\n",
+        "fn face_up(w0: u32) -> u32 {\n",
+        "    return ((w0 >> FACE_UP_LO_SHIFT) & 1u) | (((w0 >> FACE_UP_HI_SHIFT) & 3u) << 1u);\n",
+        "}\n",
         "// AO per corner, 0 darkest to 3 none.\n",
         "fn face_ao(w0: u32) -> vec4<u32> {\n",
         "    let ao = w0 >> FACE_AO_SHIFT;\n",
@@ -681,6 +694,8 @@ gpu_struct! {
         /// The other coarse map and the fraction of it to blend into the first.
         pub sun_far_other_view: [[f32; 4]; 4],
         pub sun_far_blend: [f32; 4],
+        /// Gravity's up at the camera. Zero means world +Y.
+        pub gravity_up: [f32; 4],
     }
 }
 
@@ -1313,6 +1328,12 @@ mod tests {
         assert_eq!((f[0] >> face::Z_SHIFT) & face::POS_MASK, 9);
         assert_eq!((f[0] >> face::TINT_SHIFT) & tint::MASK, 7);
         assert_eq!(f[1] & face::TEX_MASK, 1234);
+        for axis in 0..6 {
+            let w = face_up_bits(axis);
+            let code = ((w >> face::UP_LO_SHIFT) & 1) | (((w >> face::UP_HI_SHIFT) & 3) << 1);
+            assert_eq!(code, axis + 1);
+            assert_eq!(w & !(1 << face::UP_LO_SHIFT | 3 << face::UP_HI_SHIFT), 0);
+        }
         assert_eq!(corner_light([200, 3, 15, 16]), 15 | 3 << 4 | 15 << 8 | 15 << 12);
         let q = quad_pos([-2.0, 0.5 / 16.0, 29.96875]);
         assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 65, 1023]);
@@ -1350,6 +1371,35 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("records validate");
+    }
+
+    /// The world and sky shaders parse with the same prelude the client puts in front of them.
+    #[test]
+    fn world_and_sky_parse() {
+        let common = include_str!("../assets/shaders/common.wgsl");
+        let shadow = include_str!("../assets/shaders/sun-shadow.wgsl");
+        let cases = [
+            (
+                "world.wgsl",
+                format!(
+                    "{}\nconst CUSTOM_SUN_VISIBILITY: bool = false;\n{shadow}\n\
+                     fn block_shade(slot: u32, p: BlockPixel) -> vec4<f32> {{ return vec4(p.albedo.rgb * p.light, p.albedo.a); }}\n{}",
+                    prelude("world.wgsl", common),
+                    include_str!("../assets/shaders/world.wgsl")
+                ),
+            ),
+            (
+                "sky.wgsl",
+                format!(
+                    "{}\nfn sky_shade(slot: u32, p: SkyPixel) -> vec4<f32> {{ return p.albedo * p.color; }}\n{}",
+                    prelude("sky.wgsl", common),
+                    include_str!("../assets/shaders/sky.wgsl")
+                ),
+            ),
+        ];
+        for (name, src) in cases {
+            weft_render::Shader::from_wgsl(name, &src).unwrap_or_else(|e| panic!("{}", e.0));
+        }
     }
 
     /// The terrain shader with its prelude validates, and the header has room for every seed.

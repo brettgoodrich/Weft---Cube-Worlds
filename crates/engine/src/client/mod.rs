@@ -3677,6 +3677,7 @@ impl Client {
             sun_grid: [0.0; 4],
             sun_far_other_view: [[0.0; 4]; 4],
             sun_far_blend: [0.0; 4],
+            gravity_up: self.player.view_up.as_vec3().extend(0.0).to_array(),
         }
     }
 

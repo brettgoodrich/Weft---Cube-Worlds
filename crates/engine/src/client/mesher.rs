@@ -70,12 +70,21 @@ use crate::gpu_layout::CORNERS;
 
 pub const NORMALS: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
 
+fn face_up_bits(c: &Content, dim: u32, n: &Neighborhood, x: i32, y: i32, z: i32) -> u32 {
+    if c.dims.get(dim as usize).is_none_or(|d| d.down.is_none()) {
+        return 0;
+    }
+    let p = glam::IVec3::new(n.origin[0] + x, n.origin[1] + y, n.origin[2] + z);
+    let axis = crate::world::shade::up_axis(c, dim, p);
+    if axis == 3 { 0 } else { crate::gpu_layout::face_up_bits(axis as u32) }
+}
+
 #[inline]
 fn light16(l: u32) -> u32 {
     crate::gpu_layout::corner_light([l & 0xFF, (l >> 8) & 0xFF, (l >> 16) & 0xFF, l >> 24])
 }
 
-pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
+pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, dim: u32) -> Mesh {
     let mut mesh = Mesh::default();
     let states = &n.states;
     let looks = super::looks::current();
@@ -115,18 +124,18 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                 let i = pidx(x, y, z);
                 if let Some(layout) = n.extras.get(&i) {
                     for part in layout.residents(states[i]) {
-                        draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part);
+                        draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part, dim);
                     }
                     for &part in &layout.covers {
                         let (owner, resident) = part.owner(glam::IVec3::new(x, y, z));
                         if (owner.cmplt(glam::IVec3::ZERO).any() || owner.cmpge(glam::IVec3::splat(16)).any())
                             && outside.insert((owner, resident))
                         {
-                            draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part);
+                            draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part, dim);
                         }
                     }
                 } else {
-                    draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, Part::aligned(states[i]));
+                    draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, Part::aligned(states[i]), dim);
                 }
             }
         }
@@ -151,7 +160,9 @@ fn draw_block(
     y: i32,
     z: i32,
     part: Part,
+    dim: u32,
 ) {
+    let up = face_up_bits(c, dim, n, x, y, z);
     let s = part.state;
     let shift = part.shift().as_vec3();
     let i = pidx(x, y, z);
@@ -216,16 +227,10 @@ fn draw_block(
                     let light = std::array::from_fn(|i| light[rotated(i)]);
                     mesh.quads[RenderLayer::Translucent as usize].push(quad(corners, WHOLE, tex, biome, l.tint, light));
                 } else {
-                    mesh.faces[if k == 0 { info.layer as usize } else { UPPER }].push(crate::gpu_layout::face_record(
-                        [x, y, z],
-                        dir as u32,
-                        ao,
-                        l.tint as u32,
-                        cube.turn[dir] as u32,
-                        tex,
-                        biome,
-                        light,
-                    ));
+                    let mut rec =
+                        crate::gpu_layout::face_record([x, y, z], dir as u32, ao, l.tint as u32, cube.turn[dir] as u32, tex, biome, light);
+                    rec[0] |= up;
+                    mesh.faces[if k == 0 { info.layer as usize } else { UPPER }].push(rec);
                 }
             }
         }
