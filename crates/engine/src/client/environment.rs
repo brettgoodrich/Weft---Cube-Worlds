@@ -98,7 +98,7 @@ impl Client {
     fn environment_source(&self, env: &mut Environment, key: String, layer: Layer, owner: u64, center: DVec3) {
         env.pending.remove(&key);
         let point = if layer.observer == abi::environment::observer::BODY {
-            self.smooth_pos() + DVec3::Y * self.player.eye
+            self.smooth_pos() + self.player.view_up * self.player.eye
         } else {
             self.render_camera().pos
         };
@@ -155,7 +155,7 @@ impl Client {
         if audio {
             self.soundscape.refresh(&self.world, cam.pos);
         }
-        let body = self.smooth_pos() + DVec3::Y * self.player.eye;
+        let body = self.smooth_pos() + self.player.view_up * self.player.eye;
         let mut env = std::mem::take(&mut self.environment);
         self.environment.values = env.values;
         env.remote
@@ -166,8 +166,10 @@ impl Client {
             active.seen = false;
         }
         let time = self.smooth_time();
-        let day = d.daylight_at(time);
-        let height = (d.day_turn(time) * std::f64::consts::TAU).sin() as f32;
+        let turn = d.day_turn(time);
+        let turn = if d.down.is_some() { crate::view_gravity::local_turn(turn, cam.up) } else { turn };
+        let day = d.daylight_for_turn(turn);
+        let height = (turn * std::f64::consts::TAU).sin() as f32;
         let cloud_day = if d.sky_light { (height * 2.0 + 0.5).clamp(0.0, 1.0) } else { 1.0 };
         let ambient_level = d.ambient as f32 / 15.0;
         let ambient = (ambient_level / (4.0 - 3.0 * ambient_level)).max(0.04);
@@ -365,7 +367,7 @@ impl Client {
                 *old = abi::environment::mix_value(*old, object.weight, active.layer.blend, active.weight);
             }
         }
-        values.fog_color = sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights)
+        values.fog_color = sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights, cam.up)
             .powf(2.2)
             .to_array();
         for (_, active) in &ordered {
@@ -410,6 +412,14 @@ impl Client {
                     });
                 }
             }
+        }
+        if d.down.is_some() && c.gravity_at(self.world.dim, cam.pos).is_none() {
+            // Past the pull there is no air: a black sky, stars, and the planet unfogged.
+            values.sky_color = [0.0; 3];
+            values.fog_color = [0.0; 3];
+            values.sky_opacity = 1.0;
+            values.fog_start = 1.0e6;
+            values.fog_end = 1.0e7;
         }
         values.sunlight = values.sunlight.max(0.0);
         values.fog_end = values.fog_end.max(values.fog_start + 0.001);

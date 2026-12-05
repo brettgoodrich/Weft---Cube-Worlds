@@ -56,6 +56,15 @@ fn unpack_rgb(c: u32) -> vec3<f32> {
     return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
 }
 
+// Biome id in a face or quad word. A gravity dimension keeps local up in the top three bits.
+fn biome_id(word: u32) -> u32 {
+    let b = word >> FACE_BIOME_SHIFT;
+    if g.extra.x == 0u {
+        return b;
+    }
+    return b & 8191u;
+}
+
 fn column_tint(x: i32, z: i32, tint: u32) -> u32 {
     let t = i32(g.ids.w);
     let tx = ((x >> 4u) % t + t) % t;
@@ -176,7 +185,7 @@ fn face_vertex(vi: u32, ii: u32) -> VOut {
     let tint_kind = (w0 >> FACE_TINT_SHIFT) & TINT_MASK;
     var tint = vec3(1.0);
     if tint_kind != 0u {
-        tint = tint_color(tint_kind, w1 >> FACE_BIOME_SHIFT, o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
+        tint = tint_color(tint_kind, biome_id(w1), o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
     }
     out.tint = tint;
     var shade = SHADE[dir];
@@ -185,7 +194,13 @@ fn face_vertex(vi: u32, ii: u32) -> VOut {
         normal = quat_vector(body_rotations[origins[ii].w], normal);
         shade = normal_shade(normal);
     }
-    out.flags = surface_normal_bits(normal);
+    if g.extra.x != 0u {
+        let axis = (w1 >> 29u) & 7u;
+        shade = shade_toward(normal, FACE_DIRS[axis]);
+        out.flags = surface_normal_bits(normal) | ((axis + 1u) << 2u);
+    } else {
+        out.flags = surface_normal_bits(normal);
+    }
     out.color = tint * shade * AO[a[c]];
     return out;
 }
@@ -210,6 +225,8 @@ fn quad_vertex(vi: u32, ii: u32) -> VOut {
     var shade = normal_shade(n);
     if ((uvw >> QUAD_TINT_SHIFT) & QUAD_FLAT) != 0u {
         shade = 1.0;
+    } else if g.extra.x != 0u {
+        shade = shade_toward(n, FACE_DIRS[(w4 >> 29u) & 7u]);
     }
     let pos = finish(local, origins[ii]);
     var out: VOut;
@@ -229,6 +246,9 @@ fn quad_vertex(vi: u32, ii: u32) -> VOut {
         light1 = light0;
     }
     out.flags = surface_normal_bits(n) | select(0u, WORLD_LIQUID, origins[ii].w == 0 && ((uvw >> QUAD_TINT_SHIFT) & QUAD_LIQUID) != 0u);
+    if g.extra.x != 0u {
+        out.flags |= (((w4 >> 29u) & 7u) + 1u) << 2u;
+    }
     out.uv = uvs[c];
     let tex_id = w4 & FACE_TEX_MASK;
     let fr = texture_frame(tex_id);
@@ -244,7 +264,7 @@ fn quad_vertex(vi: u32, ii: u32) -> VOut {
     let tint_kind = (uvw >> QUAD_TINT_SHIFT) & TINT_MASK;
     var tint = vec3(1.0);
     if tint_kind != 0u {
-        tint = tint_color(tint_kind, w4 >> FACE_BIOME_SHIFT, o.x * 16 + i32(round(local.x)), o.z * 16 + i32(round(local.z)));
+        tint = tint_color(tint_kind, biome_id(w4), o.x * 16 + i32(round(local.x)), o.z * 16 + i32(round(local.z)));
     }
     out.tint = tint;
     out.color = tint * shade;
@@ -305,11 +325,30 @@ fn fs_sun_cutout(in: SunOut) {
     }
 }
 
+fn axis_day(axis: u32) -> f32 {
+    switch axis {
+        case 0u: { return scene.face_day0.x; }
+        case 1u: { return scene.face_day0.y; }
+        case 2u: { return scene.face_day0.z; }
+        case 3u: { return scene.face_day0.w; }
+        case 4u: { return scene.face_day1.x; }
+        case 5u: { return scene.face_day1.y; }
+        default: { return scene.params.z; }
+    }
+}
+
 fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     if any(abs(in.clip_cube) > vec3(0.5)) { discard; }
     let normal = unpack4x8snorm(in.flags >> 8u).xyz;
+    var day = scene.params.z;
+    if scene.gravity.w != 0.0 {
+        let which = (in.flags >> 2u) & 7u;
+        if which != 0u {
+            day = axis_day(which - 1u);
+        }
+    }
     let sunlight = scene.environment.x * sun_visibility(scene, in.rel, in.light.x, normal);
-    let lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, sunlight);
+    let lit_color = lightmap(in.light, day, scene.light.x, scene.light.y, scene.light.w, sunlight);
     var light = in.color * min(vec3(1.0), lit_color + lightning_ground(scene, in.rel, in.light.x));
     // Glowing texels are lifted towards full brightness by their mask: lit = albedo * max(light,
     // emission), so they stay their own (tinted, unshaded) color in the dark.

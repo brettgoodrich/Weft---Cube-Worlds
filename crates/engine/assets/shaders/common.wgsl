@@ -11,6 +11,19 @@ fn normal_shade(n: vec3<f32>) -> f32 {
     return n.x * n.x * 0.6 + n.z * n.z * 0.8 + n.y * n.y * select(0.5, 1.0, n.y > 0.0);
 }
 
+// `normal_shade` with `up` in place of +Y. Near +Y it is `normal_shade` itself (`view_gravity.rs`).
+fn shade_toward(n: vec3<f32>, up: vec3<f32>) -> f32 {
+    let u = normalize(up);
+    if u.y > 0.999 {
+        return normal_shade(n);
+    }
+    let hint = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), abs(u.z) >= 0.9);
+    let east = normalize(cross(u, hint));
+    let north = cross(east, u);
+    let l = vec3<f32>(dot(n, east), dot(n, u), dot(n, north));
+    return normal_shade(l);
+}
+
 // How far into the fog a point at `dist` is, 0..1.
 fn fog_amount(dist: f32, start: f32, end: f32) -> f32 {
     if dist <= start {

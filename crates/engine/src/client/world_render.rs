@@ -1226,6 +1226,7 @@ impl WorldRenderer {
         lights: &FxHashMap<MeshKey, u32>,
         dry: &[(crate::physics::Transform, &[(IVec3, IVec3)])],
         sun_depth: Option<BufferId>,
+        dim: u32,
     ) {
         self.sun_depth = sun_depth;
         self.sort_translucent(gpu, cam.pos, frames);
@@ -1239,7 +1240,15 @@ impl WorldRenderer {
             cam_frac: [cam_frac.x, cam_frac.y, cam_frac.z, 0.0],
             ids: [0, 0, (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32, self.tint_tiles],
             cam_cube: cam_cube.extend(0).to_array(),
-            extra: [0, 0, crate::content::content().tint_kinds.len() as u32, self.lod_half],
+            extra: [
+                crate::content::content()
+                    .dims
+                    .get(dim as usize)
+                    .is_some_and(|d| d.down.is_some()) as u32,
+                0,
+                crate::content::content().tint_kinds.len() as u32,
+                self.lod_half,
+            ],
         };
         let gbuf = self.globals[frame.slot];
         gpu.mapped(gbuf)[..size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&globals));

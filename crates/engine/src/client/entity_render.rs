@@ -1477,6 +1477,7 @@ impl EntityRenderer {
         late: &mut CommandList,
         mut sun: Option<(super::sun_shadow::SunView, BufferId, &mut CommandList)>,
         only_shadow_view: bool,
+        dim: u32,
     ) {
         let sun_model = self.sun_model_pipe;
         let casts_sun = sun.is_some() && (sun_model.is_some() || self.sun_item_pipe.is_some());
@@ -1565,7 +1566,8 @@ impl EntityRenderer {
                     continue;
                 }
             }
-            let lit = shade(e.pos + DVec3::Y * 0.5);
+            let (stand, lift) = body_stand(dim, e.pos, scene.gravity[3] != 0.0);
+            let lit = shade(e.pos + lift * 0.5);
             let here = biome(e.pos.floor().as_ivec3());
             // The effect a mod put on it, else the red of a recent hit; boxes only show the red.
             let hurt = (e.hurt / 0.5).clamp(0.0, 1.0);
@@ -1577,7 +1579,7 @@ impl EntityRenderer {
             };
             if !e.item.is_empty() {
                 let holder = posed.len();
-                self.pose_ground_item(id, e, base, lit, here, effect, hurt, textures, &mut posed, &mut instances);
+                self.pose_ground_item(id, e, base, lit, here, effect, hurt, textures, &mut posed, &mut instances, stand);
                 if posed.len() > holder && e.item.data != 0 {
                     carried.push(Carry { holder, what: Carrying::Embedded { stack: e.item }, lit, biome: here, age: e.age, id });
                 }
@@ -1626,7 +1628,7 @@ impl EntityRenderer {
                 let width = size.width / model_size.width.max(1e-3);
                 Vec3::new(width, size.height / model_size.height.max(1e-3), width)
             });
-            let mut root = Mat4::from_translation(base) * Mat4::from_rotation_y(body_yaw) * swim * Mat4::from_scale(scale / 16.0);
+            let mut root = Mat4::from_translation(base) * stand * Mat4::from_rotation_y(body_yaw) * swim * Mat4::from_scale(scale / 16.0);
             // Its head up to look ahead when lying down.
             let (pitch, head_yaw) = model::head_look(sleeping || flies, lying.is_some(), e.pitch, e.yaw - e.body_yaw);
             // Far away a pose lasts a few frames, each entity at its own turn. Who is dying or was
@@ -1907,6 +1909,7 @@ impl EntityRenderer {
         textures: &GameTextures,
         posed: &mut Vec<Posed>,
         instances: &mut Vec<(u64, GpuBox)>,
+        stand: Mat4,
     ) {
         // Made of bones: posed like anything else that is, its feet off the ground.
         let bones = self
@@ -1923,7 +1926,7 @@ impl EntityRenderer {
             m.play(&mut clips, m.act(Act::Idle), &how);
             m.play(&mut clips, m.act(Act::Ground), &how);
             let (lo, hi) = m.bounds;
-            let root = ground_spin(base, e.age)
+            let root = ground_spin(base, e.age, stand)
                 * Mat4::from_scale(Vec3::splat(0.5 / 16.0))
                 * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) / 2.0, -lo.y, -(lo.z + hi.z) / 2.0));
             let from = self.models.clips.len() as u32;
@@ -1942,7 +1945,7 @@ impl EntityRenderer {
                 layer_count: 1,
             });
         } else if let Some(ItemModel { boxes: m, solid }) = self.item_model(textures, &e.item, biome) {
-            instances.push((run_key(m), item_instance(ground_transform(base, e.age, solid), m.0, hurt, lit, e.hidden_mode)));
+            instances.push((run_key(m), item_instance(ground_transform(base, e.age, solid, stand), m.0, hurt, lit, e.hidden_mode)));
         }
     }
 
@@ -2673,16 +2676,30 @@ fn palm(arm: Mat4) -> Mat4 {
         * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
 }
 
-/// How a dropped item turns and bobs.
-fn ground_spin(base: Vec3, age: f32) -> Mat4 {
+/// How a dropped item turns and bobs. `stand` maps its up onto local up; identity keeps world Y.
+fn ground_spin(base: Vec3, age: f32, stand: Mat4) -> Mat4 {
     let bob = (age * 2.5).sin() * 0.06 + 0.15;
-    Mat4::from_translation(base + Vec3::Y * bob) * Mat4::from_rotation_y(age * 1.5)
+    Mat4::from_translation(base) * stand * Mat4::from_translation(Vec3::Y * bob) * Mat4::from_rotation_y(age * 1.5)
+}
+
+/// The body's up in the world, and the matrix that stands a Y-up model on it.
+fn body_stand(dim: u32, pos: DVec3, gravity: bool) -> (Mat4, DVec3) {
+    if !gravity {
+        return (Mat4::IDENTITY, DVec3::Y);
+    }
+    let Some(down) = content().gravity_at(dim, pos) else {
+        return (Mat4::IDENTITY, DVec3::Y);
+    };
+    let Some(frame) = crate::physics::gravity_frame(down) else {
+        return (Mat4::IDENTITY, -down);
+    };
+    (Mat4::from_quat(frame.rotation().as_quat()), -down)
 }
 
 /// Dropped items spin and bob: a block a quarter of a block across, a sprite half a block
 /// (vanilla's ground transforms).
-fn ground_transform(base: Vec3, age: f32, solid: bool) -> Mat4 {
-    let spin = ground_spin(base, age);
+fn ground_transform(base: Vec3, age: f32, solid: bool, stand: Mat4) -> Mat4 {
+    let spin = ground_spin(base, age, stand);
     if solid {
         spin * Mat4::from_translation(Vec3::splat(-0.125)) * Mat4::from_scale(Vec3::splat(0.25))
     } else {

@@ -361,6 +361,14 @@ pub fn face_dir(f: &[u32; 4]) -> usize {
     ((f[0] >> face::DIR_SHIFT) & face::DIR_MASK) as usize
 }
 
+/// Local up (`FACE_DIRS` index) in the top of a face or quad biome word. The biome id keeps
+/// its low 13 bits.
+#[inline]
+pub fn pack_gravity_up(word: u32, axis: u32) -> u32 {
+    let biome = ((word >> face::BIOME_SHIFT) & 0x1fff) | (axis.min(5) << 13);
+    (word & face::TEX_MASK) | biome << face::BIOME_SHIFT
+}
+
 /// Corner light of a face or quad from a cell's light (8 bits per channel), 0..15 each.
 #[inline]
 pub fn corner_light(channels: [u32; 4]) -> u32 {
@@ -681,6 +689,13 @@ gpu_struct! {
         /// The other coarse map and the fraction of it to blend into the first.
         pub sun_far_other_view: [[f32; 4]; 4],
         pub sun_far_blend: [f32; 4],
+        /// xyz local up at the camera (`+Y` when the dimension has no gravity field). w is 1
+        /// when it has one, and shade then follows that up.
+        pub gravity: [f32; 4],
+        /// Daylight 0..1 on the six axes (`−X +X −Y +Y`, then `−Z +Z` and two unused). Read
+        /// when `gravity.w` is 1; each block uses the axis of its own up.
+        pub face_day0: [f32; 4],
+        pub face_day1: [f32; 4],
     }
 }
 
@@ -1363,6 +1378,39 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("terrain shader validates");
+    }
+
+    /// The shaders that gained a gravity up still parse.
+    #[test]
+    fn gravity_shaders_parse() {
+        let common = include_str!("../assets/shaders/common.wgsl");
+        let sun = include_str!("../assets/shaders/sun-shadow.wgsl");
+        for (name, src, shadow) in [
+            ("world.wgsl", include_str!("../assets/shaders/world.wgsl"), true),
+            ("model.wgsl", include_str!("../assets/shaders/model.wgsl"), true),
+            ("sky.wgsl", include_str!("../assets/shaders/sky.wgsl"), false),
+            ("entity.wgsl", include_str!("../assets/shaders/entity.wgsl"), false),
+        ] {
+            let mut full = prelude(name, common);
+            if shadow {
+                full.push_str("\nconst CUSTOM_SUN_VISIBILITY: bool = false;\n");
+                full.push_str(sun);
+                full.push('\n');
+            }
+            full.push_str(src);
+            full.push_str(match name {
+                "world.wgsl" => {
+                    "fn block_shade(slot: u32, p: BlockPixel) -> vec4<f32> { return vec4(p.albedo.rgb * p.light, p.albedo.a); }\n"
+                }
+                "sky.wgsl" => "fn sky_shade(slot: u32, p: SkyPixel) -> vec4<f32> { return p.albedo * p.color; }\n",
+                "model.wgsl" | "entity.wgsl" => {
+                    "fn entity_shade(slot: u32, p: EntityPixel) -> vec4<f32> { return vec4(p.albedo.rgb * p.light, p.albedo.a); }\n\
+                     fn entity_effect(slot: u32, p: EntityPixel, c: vec4<f32>, strength: f32) -> vec4<f32> { return c; }\n"
+                }
+                _ => "",
+            });
+            weft_render::Shader::from_wgsl(name, &full).unwrap_or_else(|e| panic!("{e}"));
+        }
     }
 
     /// naga's layout of every generated struct matches the Rust one, so a field the WGSL rules
