@@ -168,7 +168,29 @@ impl Client {
         let time = self.smooth_time();
         let day = d.daylight_at(time);
         let height = (d.day_turn(time) * std::f64::consts::TAU).sin() as f32;
-        let cloud_day = if d.sky_light { (height * 2.0 + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+        let up = self.player.view_up.as_vec3();
+        let tilted = d.down.is_some() && up.y < 0.999;
+        let in_space = d.down.is_some() && c.gravity_at(self.world.dim, cam.pos).is_none();
+        let sun_y = sky::sun_vector(self.world.dim as usize, time, &self.environment.sky)
+            .map(|(dir, _)| dir)
+            .unwrap_or_else(|| {
+                let a = d.day_turn(time) * std::f64::consts::TAU;
+                Vec3::new(a.cos() as f32, a.sin() as f32, 0.0)
+            });
+        let sky_day = if in_space {
+            0.0
+        } else if tilted {
+            crate::world::shade::daylight_from_elevation(sun_y.dot(up.normalize())) * (1.0 - self.look.darkness)
+        } else {
+            day
+        };
+        let cloud_day = if !d.sky_light {
+            1.0
+        } else if tilted {
+            sky_day
+        } else {
+            (height * 2.0 + 0.5).clamp(0.0, 1.0)
+        };
         let ambient_level = d.ambient as f32 / 15.0;
         let ambient = (ambient_level / (4.0 - 3.0 * ambient_level)).max(0.04);
         let view_distance = (self.view_radius * 16).max(super::lod::Lod::distance()) as f32;
@@ -178,11 +200,11 @@ impl Client {
             .ids(ek::CONFIG)
             .get("core:cloud_distance")
             .map_or(0.0, |&id| crate::config::get(id)) as f32;
-        let fog_day = self.daylight();
+        let fog_day = if tilted || in_space { sky_day } else { self.daylight() };
         let fog = sky::rgb(d.fog_color) * Vec3::new(fog_day * 0.94 + 0.06, fog_day * 0.94 + 0.06, fog_day * 0.91 + 0.09);
         let mut values = Values {
             fog_color: fog.powf(2.2).to_array(),
-            sky_color: (sky::rgb(d.sky_color) * if d.sky_light { day } else { 1.0 })
+            sky_color: (sky::rgb(d.sky_color) * if d.sky_light { if tilted || in_space { sky_day } else { day } } else { 1.0 })
                 .powf(2.2)
                 .to_array(),
             cloud_color: Vec3::new(cloud_day * 0.9 + 0.1, cloud_day * 0.9 + 0.1, cloud_day * 0.85 + 0.15)
@@ -365,7 +387,8 @@ impl Client {
                 *old = abi::environment::mix_value(*old, object.weight, active.layer.blend, active.weight);
             }
         }
-        values.fog_color = sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights)
+        let glow_up = if d.down.is_none() { Vec3::Y } else { self.player.view_up.as_vec3() };
+        values.fog_color = sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights, glow_up)
             .powf(2.2)
             .to_array();
         for (_, active) in &ordered {
@@ -410,6 +433,12 @@ impl Client {
                     });
                 }
             }
+        }
+        if in_space {
+            values.sky_color = [0.0; 3];
+            values.fog_color = [0.0; 3];
+            values.fog_start = 1.0e6;
+            values.fog_end = 1.0e6;
         }
         values.sunlight = values.sunlight.max(0.0);
         values.fog_end = values.fog_end.max(values.fog_start + 0.001);
