@@ -5,7 +5,7 @@
 use super::looks::ItemDraw;
 use super::models::{MAX_LAYERS, PoseLod, Posed};
 use crate::gpu_layout::box_mode;
-use glam::{DVec3, IVec3, Mat4, Quat, Vec3, Vec4};
+use glam::{DVec3, IVec3, Mat3, Mat4, Quat, Vec3, Vec4};
 use rustc_hash::FxHashMap;
 use weft_abi::entry_kind as ek;
 
@@ -1626,7 +1626,11 @@ impl EntityRenderer {
                 let width = size.width / model_size.width.max(1e-3);
                 Vec3::new(width, size.height / model_size.height.max(1e-3), width)
             });
-            let mut root = Mat4::from_translation(base) * Mat4::from_rotation_y(body_yaw) * swim * Mat4::from_scale(scale / 16.0);
+            let mut root = Mat4::from_translation(base)
+                * stood_on(if id == self.local { cam.up } else { Vec3::Y })
+                * Mat4::from_rotation_y(body_yaw)
+                * swim
+                * Mat4::from_scale(scale / 16.0);
             // Its head up to look ahead when lying down.
             let (pitch, head_yaw) = model::head_look(sleeping || flies, lying.is_some(), e.pitch, e.yaw - e.body_yaw);
             // Far away a pose lasts a few frames, each entity at its own turn. Who is dying or was
@@ -2532,6 +2536,17 @@ fn crack_boxes(out: &mut Vec<GpuBox>, breaking: &[Crack], textures: &GameTexture
             }
         }
     }
+}
+
+fn stood_on(up: Vec3) -> Mat4 {
+    if up.distance_squared(Vec3::Y) < 1e-6 {
+        return Mat4::IDENTITY;
+    }
+    let up = up.normalize();
+    let hint = if up.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let east = (hint - up * hint.dot(up)).normalize();
+    let north = east.cross(up);
+    Mat4::from_mat3(Mat3::from_cols(east, up, north))
 }
 
 /// Flames facing the camera up the whole body, like vanilla's burning mobs: a stack of quads,

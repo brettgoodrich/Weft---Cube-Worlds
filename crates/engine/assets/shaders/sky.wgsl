@@ -345,6 +345,26 @@ fn cache_rain_media(@builtin(global_invocation_id) id: vec3<u32>) {
     rain_depth_out[offset] = bitcast<vec2<u32>>(vec2(first_wet, leave));
 }
 
+fn gravity_up() -> vec3<f32> {
+    let u = scene.gravity_up.xyz;
+    if dot(u, u) < 0.5 {
+        return vec3(0.0, 1.0, 0.0);
+    }
+    return normalize(u);
+}
+
+// World direction with local up mapped to +Y. +Y up leaves it unchanged.
+fn toward_up(dir: vec3<f32>) -> vec3<f32> {
+    let up = gravity_up();
+    if up.y > 0.999 {
+        return dir;
+    }
+    let hint = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(up.y) > 0.9);
+    let east = normalize(hint - up * dot(hint, up));
+    let north = cross(east, up);
+    return vec3(dot(dir, east), dot(dir, up), dot(dir, north));
+}
+
 // Vanilla's sky is a disc 16 blocks above the eye fading into fog with distance.
 fn gradient(dir: vec3<f32>, s: Sky) -> vec4<f32> {
     if dir.y <= 0.0 {
@@ -362,7 +382,7 @@ fn glow(dir: vec3<f32>, s: Sky) -> vec4<f32> {
         return vec4(0.0);
     }
     let x = dot(dir, s.axes[2].xyz) / toward / 1.2;
-    let y = dir.y / toward / max(0.4 * s.color.a, 0.001);
+    let y = dot(dir, s.axes[1].xyz) / toward / max(0.4 * s.color.a, 0.001);
     let a = s.color.a * max(0.0, 1.0 - sqrt(x * x + y * y));
     return vec4(s.color.rgb, a);
 }
@@ -429,14 +449,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         dir = mat(sky[0]) * in.at;
     }
     dir = normalize(dir);
+    let sky_dir = toward_up(dir);
     if s.ids.y == SKY_GRADIENT {
-        return gradient(dir, s);
+        return gradient(sky_dir, s);
     }
     if s.ids.y == SKY_GLOW {
         let c = glow(dir, s);
         return vec4(c.rgb * c.a, c.a);
     }
-    let local = dir * mat(s);
+    let framed = select(dir, sky_dir, s.ids.y == SKY_DOME);
+    let local = framed * mat(s);
     var uv = in.uv;
     var albedo = vec4(1.0);
     if s.ids.y == SKY_DOME {
