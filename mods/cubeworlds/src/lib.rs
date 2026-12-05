@@ -6,6 +6,7 @@ mod terrain;
 /// Half-size of the cube, in blocks. Faces sit about this far from the origin.
 pub const HALF: i32 = 96;
 
+use base_api::sky_objects::{MOON, STARS, SUN};
 use weft_sdk::*;
 
 declare_mod!(deps: ["base"], init: init);
@@ -34,8 +35,19 @@ fn init(r: &mut Registry) {
         .bare()
         .height_cubes(-16, 16)
         .sky_above(16)
-        .fixed_time(6000)
         .spawn_point(terrain::spawn_block)
         .down(|p| gravity::pull(p.x, p.y, p.z).map(|d| Vec3::new(d[0], d[1], d[2])))
         .generator(terrain::fill);
+    r.sky_stars(&PLANET, &STARS).count(1500);
+    r.sky_body(&PLANET, &SUN)
+        .texture("base:sun")
+        .blend_add()
+        .size(33.0)
+        .glow(0xFFE633);
+    r.sky_body(&PLANET, &MOON)
+        .texture("base:moon_phases")
+        .blend_add()
+        .frames(4, 2)
+        .size(23.0)
+        .phase(0.5);
 }
