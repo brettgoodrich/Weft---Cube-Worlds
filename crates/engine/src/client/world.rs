@@ -1040,6 +1040,7 @@ impl ClientWorld {
                 (pos, around, s.version, s.hidden, glow_around(glow, pos))
             })
             .collect();
+        let dim = self.dim;
         for (pos, around, version, hidden, glow) in jobs {
             let tx = self.tx.clone();
             let filler = self.filler;
@@ -1054,7 +1055,7 @@ impl ClientWorld {
                 let mesh = if empty {
                     mesher::Mesh::default()
                 } else {
-                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
+                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm, dim)
                 };
                 crate::diag::MESHED.add(1);
                 crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);

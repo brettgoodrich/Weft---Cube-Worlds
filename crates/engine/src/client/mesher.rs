@@ -75,7 +75,7 @@ fn light16(l: u32) -> u32 {
     crate::gpu_layout::corner_light([l & 0xFF, (l >> 8) & 0xFF, (l >> 16) & 0xFF, l >> 24])
 }
 
-pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
+pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, dim: u32) -> Mesh {
     let mut mesh = Mesh::default();
     let states = &n.states;
     let looks = super::looks::current();
@@ -135,7 +135,40 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
     for faces in &mut mesh.faces {
         faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
     }
+    if c.dims.get(dim as usize).is_some_and(|d| d.down.is_some()) {
+        stamp_up(c, dim, n.origin, &mut mesh);
+    }
     mesh
+}
+
+/// The nearest axis of local up, on the biome word, so outward faces take the bright shade.
+fn stamp_up(c: &Content, dim: u32, origin: [i32; 3], mesh: &mut Mesh) {
+    let mut cache = rustc_hash::FxHashMap::default();
+    let mut at = |block: [i32; 3]| -> u32 {
+        *cache.entry(block).or_insert_with(|| {
+            let p = glam::DVec3::new(
+                origin[0] as f64 + block[0] as f64,
+                origin[1] as f64 + block[1] as f64,
+                origin[2] as f64 + block[2] as f64,
+            ) + glam::DVec3::splat(0.5);
+            let down = c.gravity_at(dim, p).unwrap_or(glam::DVec3::NEG_Y);
+            let axis = crate::physics::gravity_axis(down).unwrap_or(glam::DVec3::NEG_Y);
+            crate::world::light::axis_index(-axis) as u32
+        })
+    };
+    for faces in &mut mesh.faces {
+        for f in faces.iter_mut() {
+            let w = f[0];
+            let block = [(w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32];
+            f[1] = crate::gpu_layout::pack_gravity_up(f[1], at(block));
+        }
+    }
+    for quads in &mut mesh.quads {
+        for q in quads.iter_mut() {
+            let block = crate::gpu_layout::quad_middle(q).map(|v| v.div_euclid(64));
+            q[4] = crate::gpu_layout::pack_gravity_up(q[4], at(block));
+        }
+    }
 }
 
 /// One block of a cell: all there is in a mesh for it.

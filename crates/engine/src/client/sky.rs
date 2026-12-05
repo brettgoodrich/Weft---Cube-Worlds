@@ -55,9 +55,20 @@ fn frame_of(s: &SkyDef, turn: f64) -> Mat3 {
     Mat3::from_rotation_y(s.heading) * Mat3::from_rotation_x(s.tilt) * Mat3::from_rotation_z((turn * std::f64::consts::TAU) as f32)
 }
 
-fn night_factor(d: &DimensionDef, time: f64) -> f32 {
-    let height = (d.day_turn(time) * std::f64::consts::TAU).sin() as f32;
+fn night_of(d: &DimensionDef, turn: f64) -> f32 {
+    let height = (turn * std::f64::consts::TAU).sin() as f32;
     if d.sky_light { (2.0 * (0.75 - height * 2.0)).clamp(0.0, 1.0).powi(2) } else { 1.0 }
+}
+
+fn night_factor(d: &DimensionDef, time: f64) -> f32 {
+    night_of(d, d.day_turn(time))
+}
+
+/// `toward` in the world, and whether it clears the horizon of `up`.
+fn sky_toward(d: &DimensionDef, toward: Vec3, up: Vec3) -> (Vec3, f32) {
+    let toward = if d.down.is_some() { crate::view_gravity::celestial() * toward } else { toward };
+    let horizon = if d.down.is_some() { up } else { Vec3::Y };
+    (toward, toward.dot(horizon))
 }
 
 pub(super) fn solar_body<'a>(
@@ -66,25 +77,26 @@ pub(super) fn solar_body<'a>(
     time: f64,
     night: f32,
     weights: &FxHashMap<String, f32>,
+    up: Vec3,
 ) -> Option<(&'a SkyDef, Vec3, f32)> {
     objects
         .iter()
         .filter(|s| s.glow != 0 && s.kind == sky_kind::BODY)
         .find_map(|s| {
-            let toward = frame_of(s, turn_of(s, d, time)).x_axis;
+            let (toward, height) = sky_toward(d, frame_of(s, turn_of(s, d, time)).x_axis, up);
             let opacity = (s.opacity[0] + (s.opacity[1] - s.opacity[0]) * night) * weights.get(&s.name).copied().unwrap_or(1.0);
-            (opacity > 0.0 && toward.y > -0.09).then_some((s, toward, opacity))
+            (opacity > 0.0 && height > -0.09).then_some((s, toward, opacity))
         })
 }
 
-pub(super) fn sun_vector(dim: usize, time: f64, weights: &FxHashMap<String, f32>) -> Option<(Vec3, f32)> {
+pub(super) fn sun_vector(dim: usize, time: f64, weights: &FxHashMap<String, f32>, up: Vec3) -> Option<(Vec3, f32)> {
     let c = content();
     let d = &c.dims[dim];
     if !d.sky_light {
         return None;
     }
     let objects = c.game.sky.get(dim)?;
-    solar_body(objects, d, time, night_factor(d, time), weights).map(|(_, toward, opacity)| (toward, opacity))
+    solar_body(objects, d, time, night_factor(d, time), weights, up).map(|(_, toward, opacity)| (toward, opacity))
 }
 
 /// How far around the sunset of a body is at `height` (the sine of its elevation): how much it
@@ -110,21 +122,31 @@ fn glows<'a>(
     d: &'a DimensionDef,
     time: f64,
     weights: &'a FxHashMap<String, f32>,
-) -> impl Iterator<Item = (Vec3, Vec3, f32, f32)> + 'a {
+    up: Vec3,
+) -> impl Iterator<Item = (Vec3, Vec3, f32, f32, Vec3)> + 'a {
     let list = content().game.sky.get(dim).map_or(&[][..], |l| &l[..]);
+    let horizon = if d.down.is_some() { up } else { Vec3::Y };
     list.iter()
         .filter(|s| s.glow != 0 && s.kind == sky_kind::BODY)
         .filter_map(move |s| {
-            let toward = frame_of(s, turn_of(s, d, time)).x_axis;
-            let (strength, along) = sunset(toward.y)?;
-            let flat = Vec3::new(toward.x, 0.0, toward.z).try_normalize()?;
-            Some((flat, glow_color(s.glow, along), strength * weights.get(&s.name).copied().unwrap_or(1.0), along))
+            let (toward, height) = sky_toward(d, frame_of(s, turn_of(s, d, time)).x_axis, horizon);
+            let (strength, along) = sunset(height)?;
+            let flat = (toward - horizon * height).try_normalize()?;
+            Some((flat, glow_color(s.glow, along), strength * weights.get(&s.name).copied().unwrap_or(1.0), along, horizon))
         })
 }
 
 /// A fog color (not linear) warmed by the sunsets the camera looks at, like vanilla's.
-pub fn warmed_by_glows(dim: usize, d: &DimensionDef, time: f64, fog: Vec3, forward: Vec3, weights: &FxHashMap<String, f32>) -> Vec3 {
-    glows(dim, d, time, weights).fold(fog, |c, (flat, color, strength, _)| c.lerp(color, flat.dot(forward).max(0.0) * strength))
+pub fn warmed_by_glows(
+    dim: usize,
+    d: &DimensionDef,
+    time: f64,
+    fog: Vec3,
+    forward: Vec3,
+    weights: &FxHashMap<String, f32>,
+    up: Vec3,
+) -> Vec3 {
+    glows(dim, d, time, weights, up).fold(fog, |c, (flat, color, strength, _, _)| c.lerp(color, flat.dot(forward).max(0.0) * strength))
 }
 
 /// Directions through the screen's middle and one screen unit right and up of it. From the eye:
@@ -706,19 +728,30 @@ impl Sky {
             return (GpuSky::default(), None);
         }
         // 0 by day, 1 at night: vanilla's star brightness, before its last factor of 0.5.
-        let night = night_factor(d, time);
+        // A gravity field keeps that clock local to the camera's up, and space has no air to hide the stars.
+        let gravity = d.down.is_some();
+        let up = if gravity && cam.up.length_squared() > 1e-6 { cam.up.normalize() } else { Vec3::Y };
+        let space = gravity && content().gravity_at(world.dim, cam.pos).is_none();
+        let night = if space {
+            1.0
+        } else {
+            night_of(d, if gravity { crate::view_gravity::local_turn(d.day_turn(time), up) } else { d.day_turn(time) })
+        };
 
         self.list.clear();
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let (o, px, py) = screen_rays(cam, aspect);
         let axes = |m: Mat3| [m.x_axis.extend(0.0).to_array(), m.y_axis.extend(0.0).to_array(), m.z_axis.extend(0.0).to_array()];
         let below = d.sea_level().is_some_and(|sea| eye_y < sea as f64);
+        let sky_rgb = if space {
+            Vec3::ZERO
+        } else {
+            rained(Vec3::from_array(environment.sky_color).powf(1.0 / 2.2), 1.0, environment.sky_gray).powf(2.2)
+        };
         self.list.push(GpuSky {
             axes: axes(Mat3::from_cols(px - o, py - o, o)),
             uv: [below as u32 as f32, 0.0, 0.0, 0.0],
-            color: (rained(Vec3::from_array(environment.sky_color).powf(1.0 / 2.2), 1.0, environment.sky_gray).powf(2.2))
-                .extend(environment.sky_opacity)
-                .to_array(),
+            color: sky_rgb.extend(environment.sky_opacity).to_array(),
             ids: [u32::MAX, kind::GRADIENT, 0, 0],
             extra: [frame.width as f32, 0.0, 0.0, 0.0],
             cloud_sun: [0.0; 4],
@@ -729,14 +762,15 @@ impl Sky {
         // Use the visible sun's orbit, including its heading and tilt. A small
         // color curve models the longer path through the air near the horizon.
         let (cloud_sun_dir, cloud_sun) = if d.sky_light && weather.clouds.is_some() && environment.sunlight > 0.0 {
-            solar_body(objects, d, time, night, weights)
+            solar_body(objects, d, time, night, weights, up)
                 .map(|(s, toward, opacity)| {
-                    let fade = ((toward.y + 0.09) * 9.0).clamp(0.0, 1.0);
-                    let warmth = (1.0 - toward.y.max(0.0) / 0.46).clamp(0.0, 1.0);
+                    let height = toward.dot(up);
+                    let fade = ((height + 0.09) * 9.0).clamp(0.0, 1.0);
+                    let warmth = (1.0 - height.max(0.0) / 0.46).clamp(0.0, 1.0);
                     let color = Vec3::ONE.lerp(Vec3::new(1.0, 0.36, 0.10), warmth)
                         * rgb(s.color).powf(2.2)
                         * (opacity * fade * environment.sunlight);
-                    let path = 0.21 / toward.y.max(0.24);
+                    let path = 0.21 / height.max(0.24);
                     (toward.extend(0.0).to_array(), color.extend(path).to_array())
                 })
                 .unwrap_or_default()
@@ -836,6 +870,7 @@ impl Sky {
             let spin =
                 if s.spin != 0.0 { Mat3::from_rotation_x((time / s.spin as f64 * std::f64::consts::TAU) as f32) } else { Mat3::IDENTITY };
             let m = frame_of(s, t) * spin;
+            let m = if gravity { crate::view_gravity::celestial() * m } else { m };
             let picture = self.picture(gpu, &s.texture);
             let slot = self
                 .slots
@@ -879,11 +914,11 @@ impl Sky {
             .skip(1)
             .position(|&(_, at)| self.list[at as usize].ids[1] == kind::BODY)
             .map_or(draws.len(), |p| p + 1);
-        let glowing: Vec<(Vec3, Vec3, f32, f32)> = glows(dim, d, time, weights).collect();
-        for (n, (flat, color, strength, along)) in glowing.into_iter().enumerate() {
+        let glowing: Vec<(Vec3, Vec3, f32, f32, Vec3)> = glows(dim, d, time, weights, up).collect();
+        for (n, (flat, color, strength, along, horizon)) in glowing.into_iter().enumerate() {
             let at = self.list.len() as u32;
             self.list.push(GpuSky {
-                axes: axes(Mat3::from_cols(flat, Vec3::Y, flat.cross(Vec3::Y))),
+                axes: axes(Mat3::from_cols(flat, horizon, flat.cross(horizon))),
                 uv: [along, 0.0, 0.0, 0.0],
                 color: color
                     .powf(2.2)

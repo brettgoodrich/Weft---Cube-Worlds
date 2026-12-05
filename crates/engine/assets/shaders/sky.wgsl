@@ -345,14 +345,23 @@ fn cache_rain_media(@builtin(global_invocation_id) id: vec3<u32>) {
     rain_depth_out[offset] = bitcast<vec2<u32>>(vec2(first_wet, leave));
 }
 
+// Height over the horizon. A gravity field uses the camera's up; otherwise world Y, unchanged.
+fn sky_height(dir: vec3<f32>) -> f32 {
+    if scene.gravity.w == 0.0 {
+        return dir.y;
+    }
+    return dot(dir, normalize(scene.gravity.xyz));
+}
+
 // Vanilla's sky is a disc 16 blocks above the eye fading into fog with distance.
 fn gradient(dir: vec3<f32>, s: Sky) -> vec4<f32> {
-    if dir.y <= 0.0 {
+    let h = sky_height(dir);
+    if h <= 0.0 {
         // Under the horizon: fog, and from below sea level the dark of vanilla's void.
-        let dark = s.uv.x * smoothstep(0.0, 0.08, -dir.y);
+        let dark = s.uv.x * smoothstep(0.0, 0.08, -h);
         return vec4(scene.fog_color.rgb * (1.0 - dark) * s.color.a, s.color.a);
     }
-    return vec4(mix(s.color.rgb, scene.fog_color.rgb, clamp(0.0625 / dir.y, 0.0, 1.0)) * s.color.a, s.color.a);
+    return vec4(mix(s.color.rgb, scene.fog_color.rgb, clamp(0.0625 / h, 0.0, 1.0)) * s.color.a, s.color.a);
 }
 
 // Vanilla's sunset fan: an oval lying on the horizon on the side of the body.
@@ -362,7 +371,7 @@ fn glow(dir: vec3<f32>, s: Sky) -> vec4<f32> {
         return vec4(0.0);
     }
     let x = dot(dir, s.axes[2].xyz) / toward / 1.2;
-    let y = dir.y / toward / max(0.4 * s.color.a, 0.001);
+    let y = sky_height(dir) / toward / max(0.4 * s.color.a, 0.001);
     let a = s.color.a * max(0.0, 1.0 - sqrt(x * x + y * y));
     return vec4(s.color.rgb, a);
 }

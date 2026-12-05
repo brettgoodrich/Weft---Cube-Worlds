@@ -893,10 +893,14 @@ impl DimensionDef {
     }
 
     pub fn daylight_at(&self, time: f64) -> f32 {
+        self.daylight_for_turn(self.day_turn(time))
+    }
+
+    /// [`daylight_at`] at an eased day turn (`0` sunrise, `0.25` noon), already worked out.
+    pub fn daylight_for_turn(&self, turn: f64) -> f32 {
         if !self.sky_light {
             return 0.0;
         }
-        let turn = self.day_turn(time);
         let pts = &self.daylight;
         if pts.is_empty() {
             return ((turn * std::f64::consts::TAU).sin() * 2.0 + 0.5).clamp(0.0, 1.0) as f32;

@@ -3652,6 +3652,20 @@ impl Client {
             .get("core:cloud_impostor_distance")
             .map_or(2048.0, |&id| crate::config::get(id) as f32);
         let projection = cam.proj(aspect);
+        let def = &content().dims[self.world.dim as usize];
+        let gravity_on = def.down.is_some();
+        let up = if gravity_on { self.player.view_up.as_vec3() } else { Vec3::Y };
+        let (face_day0, face_day1) = if gravity_on {
+            let turn = def.day_turn(self.smooth_time());
+            let axes = [Vec3::NEG_X, Vec3::X, Vec3::NEG_Y, Vec3::Y, Vec3::NEG_Z, Vec3::Z];
+            let mut day = [0.0; 6];
+            for (i, axis) in axes.into_iter().enumerate() {
+                day[i] = def.daylight_for_turn(crate::view_gravity::local_turn(turn, axis));
+            }
+            ([day[0], day[1], day[2], day[3]], [day[4], day[5], 0.0, 0.0])
+        } else {
+            ([0.0; 4], [0.0; 4])
+        };
         // Keep voxel detail when a higher resolution or a zoom makes it visible farther away.
         let relative_pixel_scale = (frame.height as f32 / 900.0).clamp(0.5, 2.0) * projection.y_axis.y.abs() * 35.0_f32.to_radians().tan();
         let cloud_lod = (cloud_detail * relative_pixel_scale).max(256.0);
@@ -3677,20 +3691,28 @@ impl Client {
             sun_grid: [0.0; 4],
             sun_far_other_view: [[0.0; 4]; 4],
             sun_far_blend: [0.0; 4],
+            gravity: up.extend(if gravity_on { 1.0 } else { 0.0 }).to_array(),
+            face_day0,
+            face_day1,
         }
     }
 
     /// Toward the glowing body that lights the sky, including its configured orbit.
     fn sun(&self) -> [f32; 4] {
         let time = self.smooth_time();
-        if let Some((direction, opacity)) = sky::sun_vector(self.world.dim as usize, time, &self.environment.sky) {
+        let up = self.player.view_up.as_vec3();
+        let d = &content().dims[self.world.dim as usize];
+        if let Some((direction, opacity)) = sky::sun_vector(self.world.dim as usize, time, &self.environment.sky, up) {
             let values = &self.environment.values;
+            let height = if d.down.is_some() { direction.dot(up) } else { direction.y };
             return direction
-                .extend(direction.y.max(0.0) * values.sunlight * values.sky_opacity * opacity)
+                .extend(height.max(0.0) * values.sunlight * values.sky_opacity * opacity)
                 .to_array();
         }
-        let a = content().dims[self.world.dim as usize].day_turn(time) * std::f64::consts::TAU;
-        [a.cos() as f32, a.sin() as f32, 0.0, 0.0]
+        let a = d.day_turn(time) * std::f64::consts::TAU;
+        let vanilla = Vec3::new(a.cos() as f32, a.sin() as f32, 0.0);
+        let direction = if d.down.is_some() { crate::view_gravity::celestial() * vanilla } else { vanilla };
+        direction.extend(0.0).to_array()
     }
 
     /// `list` goes in the world's pass, `early` before it.
@@ -3760,10 +3782,15 @@ impl Client {
                 let step = sun_shadow::FAR_SUN_TICKS;
                 let interval = self.smooth_time() / step;
                 let start = interval.floor();
+                let up = self.player.view_up.as_vec3();
+                let gravity = content().dims[self.world.dim as usize].down.is_some();
                 let key_directions = [start * step, (start + 1.0) * step].map(|time| {
-                    sky::sun_vector(self.world.dim as usize, time, &self.environment.sky)
+                    sky::sun_vector(self.world.dim as usize, time, &self.environment.sky, up)
                         .map(|(toward, _)| toward)
-                        .filter(|&toward| toward.y > 0.0 && toward.dot(direction) > 0.999)
+                        .filter(|&toward| {
+                            let height = if gravity { toward.dot(up) } else { toward.y };
+                            height > 0.0 && toward.dot(direction) > 0.999
+                        })
                         .unwrap_or(direction)
                 });
                 // The shared endpoint stays in the same slot when advancing an interval.
@@ -3824,7 +3851,7 @@ impl Client {
             })
             .collect();
         self.render
-            .draw(gpu, list, early, frame, &cam, scene_buf, &self.lod, &frames, &lights, &dry, depth);
+            .draw(gpu, list, early, frame, &cam, scene_buf, &self.lod, &frames, &lights, &dry, depth, self.world.dim);
         self.sun_draws.clear();
         if let Some(view) = near_update {
             self.render
@@ -3978,6 +4005,7 @@ impl Client {
             sun.zip(depth)
                 .map(|(view, depth)| (view, depth, &mut self.sun_draws)),
             own_shadow && !has_body,
+            self.world.dim,
         );
         if let Some(view) = near_update {
             self.sun_shadow

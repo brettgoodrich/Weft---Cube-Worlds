@@ -78,6 +78,9 @@ fn vertex(vi: u32, ii: u32, shadow: bool) -> VOut {
         // The face's direction after the bone turns it, as the triangles below and the world.
         out.normal = turn_normal(inst.bones + cub.bone, FACE_DIRS[face]);
         shade = normal_shade(out.normal);
+        if scene.gravity.w != 0.0 {
+            shade = shade_toward(out.normal, scene.gravity.xyz);
+        }
     } else {
         let k = vi - boxes;
         let v = corners[inst.vertices + k];
@@ -95,6 +98,9 @@ fn vertex(vi: u32, ii: u32, shadow: bool) -> VOut {
         let n = normalize(cross(b - a, c2 - a) + vec3(0.0, 1e-6, 0.0));
         out.normal = n;
         shade = normal_shade(n);
+        if scene.gravity.w != 0.0 {
+            shade = shade_toward(n, scene.gravity.xyz);
+        }
     }
     out.clip = select(scene.view_proj * vec4(world, 1.0), scene.sun_view * vec4(world, 1.0), shadow);
     out.dist = length(world);
