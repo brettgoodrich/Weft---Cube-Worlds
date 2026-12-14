@@ -27,7 +27,12 @@ pub async fn cube_planet(t: T) -> R {
     let id = t.op(&format!("spawn core:item {at} 0 0")).await?;
     t.secs(1.2).await?;
     let line = t.op(&format!("entity {id}")).await?;
-    let v: Vec<f64> = line.split_whitespace().skip(1).take(3).filter_map(|s| s.parse().ok()).collect();
+    let v: Vec<f64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(3)
+        .filter_map(|s| s.parse().ok())
+        .collect();
     let [x, y, _]: [f64; 3] = v.try_into().map_err(|_| format!("item at {line}"))?;
     t.check(x < f64::from(at) - 0.5, format!("item fell inward from {at}: {line}"));
     t.check(y.abs() < 4.0, format!("item stayed on the east face: {line}"));
