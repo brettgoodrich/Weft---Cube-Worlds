@@ -3257,6 +3257,17 @@ impl DimensionBuilder<'_> {
     /// (nothing pulls). Without one, straight down everywhere. The same point must always give
     /// the same direction. Collision stands on the nearest axis; the rest of the pull slides
     /// along that surface.
+    /// This dimension is a rounded cube of half-width `half` blocks. Its terrain, and any terrain
+    /// mod's edits of the terrain it borrows, is one continuous map over all six faces. Fully
+    /// custom `.generator()` or `.column()` mods still run in world coordinates, one face at a
+    /// time only if they do that themselves, so a seam is theirs to avoid.
+    pub fn cube(self, half: i32) -> Self {
+        self.set(&crate::comps::dimension::CUBE, half)
+    }
+    /// Evaluate `dimension`'s terrain here, including later edits of it.
+    pub fn terrain_of(self, dimension: &Dimension) -> Self {
+        self.set_text(&crate::comps::dimension::TERRAIN_OF, dimension.name())
+    }
     pub fn down(self, f: impl Fn(abi::Vec3) -> Option<abi::Vec3> + Send + Sync + 'static) -> Self {
         self.set(
             &crate::comps::dimension::DOWN,

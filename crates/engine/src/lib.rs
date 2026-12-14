@@ -16,6 +16,7 @@ pub mod config;
 pub mod content;
 mod controller;
 mod controller_screen;
+pub mod cube;
 pub mod dedicated;
 pub mod diag;
 pub mod editor;

@@ -546,6 +546,9 @@ pub mod dimension {
     pub static SKY_ABOVE: Component<i32, Dimension> = Component::named(d::SKY_ABOVE);
     pub static GRAVITY: Component<f32, Dimension> = Component::named(d::GRAVITY);
     pub static DOWN: Component<abi::Callback, Dimension> = Component::named("dimension.down");
+    /// Half-width of a rounded cube, in blocks. Terrain is one map over the six faces.
+    pub static CUBE: Component<i32, Dimension> = Component::named("dimension.cube");
+    pub static TERRAIN_OF: Component<crate::Text, Dimension> = Component::named("dimension.terrain_of");
     pub static DAY_LENGTH: Component<u32, Dimension> = Component::named(d::DAY_LENGTH);
     pub static FIXED_TIME: Component<u32, Dimension> = Component::named(d::FIXED_TIME);
     pub static DAYLIGHT: Component<Vec<abi::DaylightPoint>, Dimension> = Component::named(d::DAYLIGHT);

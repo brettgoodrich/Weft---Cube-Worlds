@@ -145,10 +145,12 @@ pub fn base(c: &Content, dim: u32, seed: u64, pos: IVec3) -> Base {
     if let Some(f) = def.builtin {
         f(c, pos, &mut out.blocks);
     } else if let Some(t) = &def.terrain {
-        out.columns = Some(Arc::new(
+        let made = if let Some(half) = def.cube_half {
+            crate::cube::with_half(half, || t.generate(seed, pos.to_array(), &mut out.blocks, &mut out.biomes))
+        } else {
             t.generate(seed, pos.to_array(), &mut out.blocks, &mut out.biomes)
-                .cols,
-        ));
+        };
+        out.columns = Some(Arc::new(made.cols));
     } else {
         out.columns = def.columns(seed, pos.x, pos.z);
     }

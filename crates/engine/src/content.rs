@@ -789,6 +789,10 @@ pub struct DimensionDef {
     /// Where it pulls (`dimension.down`). None: straight down. The callback writes a direction,
     /// and a zero vector is space.
     pub down: Option<(ModId, Callback)>,
+    /// Half-size of a rounded cube, in blocks. Terrain is one map over all six faces.
+    pub cube_half: Option<i32>,
+    /// Dimension whose terrain this one evaluates (`dimension.terrain_of`).
+    terrain_of: Option<String>,
     pub day_length: u32,
     pub fixed_time: u32,
     pub sky_color: u32,
@@ -1706,6 +1710,8 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
         sky_light: !e.has(d::NO_SKY_LIGHT),
         gravity: e.or(d::GRAVITY, 32.0f32),
         down: e.callback("dimension.down"),
+        cube_half: e.get("dimension.cube"),
+        terrain_of: e.text("dimension.terrain_of").map(|s| s.to_string()),
         day_length: e.or(d::DAY_LENGTH, 24000u32),
         fixed_time: e.or(d::FIXED_TIME, 6000u32),
         sky_color: e.or(d::SKY_COLOR, 0x78a7ffu32),
@@ -1781,6 +1787,8 @@ fn void_dimension() -> DimensionDef {
         sky_light: false,
         gravity: 0.0,
         down: None,
+        cube_half: None,
+        terrain_of: None,
         day_length: 0,
         fixed_time: 18000,
         sky_color: 0x0a0a12,
@@ -3557,6 +3565,23 @@ fn build_terrains(
     });
     for (d, t) in terrains.into_iter().flatten() {
         dim_defs[d as usize].terrain = Some(Box::new(t));
+    }
+    let borrowed: Vec<(usize, usize)> = dim_defs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            let name = d.terrain_of.as_deref()?;
+            dim_defs
+                .iter()
+                .position(|o| o.name == name)
+                .filter(|&src| src != i && d.terrain.is_none())
+                .map(|src| (i, src))
+        })
+        .collect();
+    for (i, src) in borrowed {
+        if let Some(t) = dim_defs[src].terrain.as_ref() {
+            dim_defs[i].terrain = Some(Box::new(t.fresh_copy()));
+        }
     }
 }
 

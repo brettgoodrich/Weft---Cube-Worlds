@@ -2,8 +2,37 @@
 //! the GPU compute the same bits: WGSL has neither doubles nor 64-bit integers, and float
 //! results may differ between GPUs. The engine's `shaders/terrain.wgsl` is a line-by-line
 //! copy; keep them in step (testkit's `gpu_terrain` and `core:terrain_check` compare cubes).
-//!
-//! Positions are in 1/16 block (`Q4`), noise values, weights and fractions in 1/4096 (`Q12`).
+//! A cube world's surface samples `perlin3` in place of `perlin2`; the shader does not, and
+//! cube worlds are not built on the GPU.
+
+use std::cell::Cell;
+
+thread_local! {
+    static CHART: Cell<Option<fn(i32, i32) -> [i32; 3]>> = const { Cell::new(None) };
+}
+
+/// `perlin3` scaled into the same range as `perlin2` (the ratio of their root-mean-squares).
+pub const CHART_AMP: i32 = 2867;
+
+/// While set, `perlin2` samples `perlin3` at `map(x, y)` instead of the plane.
+pub fn set_chart(map: fn(i32, i32) -> [i32; 3]) {
+    CHART.with(|c| c.set(Some(map)));
+}
+
+pub fn clear_chart() {
+    CHART.with(|c| c.set(None));
+}
+
+fn charted(x: i32, y: i32) -> Option<[i32; 3]> {
+    CHART.with(|c| c.get().map(|f| f(x, y)))
+}
+
+/// The sphere point `perlin2` is sampling, when a cube column set one.
+pub fn chart_at(x: i32, y: i32) -> Option<[i32; 3]> {
+    charted(x, y)
+}
+
+// Positions are in 1/16 block (`Q4`), noise values, weights and fractions in 1/4096 (`Q12`).
 
 /// What the terrain's noises are salted with, one name each: the CPU uses these and the GPU gets
 /// the seeds made from them (`gpu_layout::terrain::SEEDS`).
@@ -113,6 +142,9 @@ fn grad3(h: u32, x: i32, y: i32, z: i32) -> i32 {
 
 /// About -1..1 (Q12) at (`x`, `y`) (Q4), `scale` (Q4) per lattice cell.
 pub fn perlin2(seed: u32, x: i32, y: i32, scale: i32) -> i32 {
+    if let Some(p) = charted(x, y) {
+        return (perlin3(seed, p[0], p[1], p[2], scale, scale, scale) * CHART_AMP) >> 12;
+    }
     let (xi, xf) = lattice(x, scale);
     let (yi, yf) = lattice(y, scale);
     let (u, v) = (fade(xf), fade(yf));
@@ -194,6 +226,38 @@ pub fn site(seed: u32, x: i32, z: i32, spacing: i32, chance: i32, radius: i32) -
                 continue;
             }
             nearest = nearest.min(((d2 as u32 * 4096) / r2 as u32) as i32);
+        }
+    }
+    nearest
+}
+
+/// `site` in three dimensions at `p` (Q4): the cells the sphere cuts through.
+pub fn site3(seed: u32, p: [i32; 3], spacing: i32, chance: i32, radius: i32) -> i32 {
+    let sp = spacing.clamp(16, 512 * 16);
+    let cell = |v: i32| div_floor(v, sp).0;
+    let (cx, cy, cz) = (cell(p[0]), cell(p[1]), cell(p[2]));
+    let here = [p[0] >> 4, p[1] >> 4, p[2] >> 4];
+    let mut nearest = 2 * ONE;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let h = hash(seed, cx + dx, cy + dy, cz + dz);
+                let h2 = fmix(h);
+                if (h & 4095) as i32 > chance {
+                    continue;
+                }
+                let r = ((radius.clamp(16, 512 * 16) * (2048 + ((h >> 12) & 4095) as i32)) >> 12) >> 4;
+                let r2 = (r * r).max(1);
+                let at = |cell: i32, part: i32| (cell * sp + ((part * sp) >> 12)) >> 4;
+                let px = at(cx + dx, (h2 & 4095) as i32);
+                let py = at(cy + dy, ((h2 >> 12) & 4095) as i32);
+                let pz = at(cz + dz, ((h >> 24) & 4095) as i32);
+                let d2 = (here[0] - px) * (here[0] - px) + (here[1] - py) * (here[1] - py) + (here[2] - pz) * (here[2] - pz);
+                if d2 >= r2 * 2 {
+                    continue;
+                }
+                nearest = nearest.min(((d2 as u32 * 4096) / r2 as u32) as i32);
+            }
         }
     }
     nearest
@@ -466,4 +530,28 @@ pub fn erode(seed: u32, x: i32, z: i32, height: i32, scale: i32, strength: i32, 
     let a = h[0] * (step - fx) + h[1] * fx;
     let b = h[2] * (step - fx) + h[3] * fx;
     (a * (step - fz) + b * fz) / (step * step)
+}
+
+#[cfg(test)]
+mod chart_amp_tests {
+    use super::*;
+
+    #[test]
+    fn chart_amp_matches_perlin2() {
+        let (mut s2, mut s3, mut n) = (0i64, 0i64, 0i64);
+        for x in 0..48 {
+            for z in 0..48 {
+                for y in 0..12 {
+                    let a = perlin2(7, x * 13 * 16, z * 11 * 16, 48 * 16) as i64;
+                    let b = perlin3(7, x * 13 * 16, y * 9 * 16, z * 11 * 16, 48 * 16, 48 * 16, 48 * 16) as i64;
+                    s2 += a * a;
+                    s3 += b * b;
+                    n += 1;
+                }
+            }
+        }
+        let amp = ((s2 as f64 / s3 as f64).sqrt() * 4096.0).round() as i32;
+        assert!((amp - CHART_AMP).abs() <= 64, "measured {amp}, constant is {CHART_AMP}");
+        let _ = n;
+    }
 }

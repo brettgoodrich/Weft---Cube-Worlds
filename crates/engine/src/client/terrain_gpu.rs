@@ -46,6 +46,10 @@ pub struct Job {
 /// What `terrain.wgsl` reads for dimension `dim`; `None` when the GPU cannot make it.
 pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<Vec<i32>> {
     let def = &c.dims[dim as usize];
+    // The far-terrain shader still samples a flat (x, z) column. A cube world is built on the CPU.
+    if def.cube_half.is_some() {
+        return None;
+    }
     let t = def.terrain.as_ref().filter(|_| def.builtin.is_none())?;
     if c.states.len() > 65536 {
         return None;

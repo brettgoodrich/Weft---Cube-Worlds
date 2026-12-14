@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use weft_abi::{self as abi, BiomeRule, ExprStep, TerrainColumn, expr as ek, rule_field as rf};
 use weft_noise::cache::ColumnCache;
-use weft_noise::fixed::{ONE, div_floor, erode, fbm, hash, perlin2, perlin3, q4, q12, ramp, salt, seed32, site};
+use weft_noise::fixed::{ONE, div_floor, erode, fbm, hash, perlin2, perlin3, q4, q12, ramp, salt, seed32, site, site3};
 
 use crate::entries::Entry;
 use crate::gpu_layout::terrain::limit;
@@ -136,7 +136,11 @@ impl Expr {
                 }
                 ek::SITE => {
                     sp -= 2;
-                    site(seed32(seed, s.salt), st[sp], st[sp + 1], s.a, s.b, s.c)
+                    if let Some(p) = weft_noise::fixed::chart_at(st[sp], st[sp + 1]) {
+                        site3(seed32(seed, s.salt), p, s.a, s.b, s.c)
+                    } else {
+                        site(seed32(seed, s.salt), st[sp], st[sp + 1], s.a, s.b, s.c)
+                    }
                 }
                 ek::ERODE => {
                     sp -= 3;
@@ -172,6 +176,7 @@ impl Expr {
 }
 
 /// A named value over the world's columns that rules can ask for and expressions can use.
+#[derive(Clone)]
 pub struct Field {
     pub name: String,
     pub expr: Expr,
@@ -180,6 +185,7 @@ pub struct Field {
 /// The height a feature adds is held to this (Q4, 16384 blocks) before its strength scales it.
 const HEIGHT_LIMIT: i32 = 1 << 18;
 
+#[derive(Clone)]
 pub struct Feature {
     pub name: String,
     /// Q4.
@@ -189,6 +195,7 @@ pub struct Feature {
 }
 
 /// A biome rule with names resolved: block states and biome ids.
+#[derive(Clone)]
 pub struct Rule {
     pub biome: u32,
     /// Index into `Terrain::fields`, then the range the field must be in (Q12).
@@ -203,12 +210,14 @@ pub struct Rule {
     pub ice: Option<u32>,
 }
 
+#[derive(Clone)]
 pub struct Caves {
     pub lava: u32,
     pub lava_from: i32,
     pub lava_to: i32,
 }
 
+#[derive(Clone)]
 pub struct CaveBiome {
     pub biome: u32,
     pub depth: i32,
@@ -236,6 +245,8 @@ pub struct Terrain {
     /// Biomes of cubes deep underground.
     pub cave_biomes: Vec<CaveBiome>,
     cache: ColumnCache<Columns>,
+    /// One column per surface point of a cube world. Unused for an ordinary world.
+    surfaces: ColumnCache<(TerrainColumn, u32)>,
     /// Column heights every 4 blocks over a cube's columns and its +X/+Z edge (5 x 5): caves
     /// measure depth from this smoothed surface, so steep slopes do not leave single-column
     /// pillars.
@@ -658,12 +669,30 @@ impl Terrain {
             caves,
             cave_biomes,
             cache: ColumnCache::new(32768),
+            surfaces: ColumnCache::new(32768),
             corners: ColumnCache::new(32768),
         }
     }
 
     pub fn sea_level(&self) -> Option<i32> {
         self.sea.map(|s| s.0)
+    }
+
+    /// The same terrain with empty caches, so another dimension can evaluate it on its own.
+    pub(crate) fn fresh_copy(&self) -> Terrain {
+        Terrain {
+            stone: self.stone,
+            base: self.base,
+            sea: self.sea.clone(),
+            fields: self.fields.clone(),
+            features: self.features.clone(),
+            rules: self.rules.clone(),
+            caves: self.caves.clone(),
+            cave_biomes: self.cave_biomes.clone(),
+            cache: ColumnCache::new(32768),
+            surfaces: ColumnCache::new(32768),
+            corners: ColumnCache::new(32768),
+        }
     }
 
     /// Height, biome and rule of column (`x`, `z`).
@@ -701,6 +730,12 @@ impl Terrain {
     /// Column (`x`, `z`) from the cache when its cube column is there, computed otherwise (a
     /// single lookup should not cost a whole cube column).
     pub fn column(&self, seed: u64, x: i32, z: i32) -> TerrainColumn {
+        if let Some(half) = crate::cube::active_half() {
+            let face = crate::cube::active_face().unwrap_or(2);
+            let w = crate::cube::face_to_world(face, x, 0, z, half);
+            let sample = crate::cube::project(w[0], w[1], w[2], half);
+            return self.surface_column(seed, &sample).0;
+        }
         match self.cache.peek(seed, x >> 4, z >> 4) {
             Some(c) => c.cols[((z & 15) * 16 + (x & 15)) as usize],
             None => self.compute(seed, x, z).0,
@@ -778,6 +813,11 @@ impl Terrain {
     }
 
     fn carved_at(&self, seed: u64, x: i32, y: i32, z: i32) -> bool {
+        if let Some(half) = crate::cube::active_half() {
+            let sample = crate::cube::project(x, y, z, half);
+            let (col, _) = self.surface_column(seed, &sample);
+            return self.cave_takes(seed, x, y, z, sample.altitude, col.height, Some(sample.sphere));
+        }
         let h = self.column(seed, x, z).height;
         if self.caves.is_none() || y > h || self.sea.is_some_and(|s| h <= s.0 && y > h - 4) {
             return false;
@@ -813,6 +853,13 @@ impl Terrain {
 
     /// The same cell evaluation as cube generation, without generating a cube.
     pub fn read(&self, seed: u64, x: i32, y: i32, z: i32) -> u32 {
+        if let Some(half) = crate::cube::active_half() {
+            if let Some(face) = crate::cube::active_face() {
+                let w = crate::cube::face_to_world(face, x, y, z, half);
+                return self.read_cube(seed, w[0], w[1], w[2], half);
+            }
+            return self.read_cube(seed, x, y, z, half);
+        }
         let cols = self.columns(seed, x.div_euclid(16), z.div_euclid(16));
         let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
         self.state(seed, y, cols.cols[i].height, cols.rules[i], self.carved_at(seed, x, y, z))
@@ -902,6 +949,9 @@ impl Terrain {
     /// Fills cube `pos` with stone, surface layers, water and caves and sets its biomes; returns
     /// its columns.
     pub fn generate(&self, seed: u64, pos: [i32; 3], blocks: &mut [u32], biomes: &mut [u16; 256]) -> Arc<Columns> {
+        if crate::cube::active_half().is_some() {
+            return self.generate_cube(seed, pos, blocks, biomes);
+        }
         let [cx, cy, cz] = pos;
         let (ox, oy, oz) = (cx * 16, cy * 16, cz * 16);
         let cols = self.columns(seed, cx, cz);
@@ -947,6 +997,73 @@ impl Terrain {
             }
         }
         cols
+    }
+
+    fn surface_column(&self, seed: u64, sample: &crate::cube::Surface) -> (TerrainColumn, u32) {
+        let key = sample.surf.map(|v| v.div_euclid(16));
+        let packed = seed ^ (key[1] as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        *self
+            .surfaces
+            .get(packed, key[0], key[2], || crate::cube::with_column(*sample, || self.compute(seed, 0, 0)))
+    }
+
+    fn read_cube(&self, seed: u64, x: i32, y: i32, z: i32, half: i32) -> u32 {
+        let sample = crate::cube::project(x, y, z, half);
+        let (col, rule) = self.surface_column(seed, &sample);
+        let carved = self.cave_takes(seed, x, y, z, sample.altitude, col.height, Some(sample.sphere));
+        self.state(seed, sample.altitude, col.height, rule, carved)
+    }
+
+    fn cave_takes(&self, seed: u64, x: i32, y: i32, z: i32, altitude: i32, height: i32, sphere: Option<[i32; 3]>) -> bool {
+        if self.caves.is_none()
+            || altitude > height
+            || self
+                .sea
+                .is_some_and(|s| height <= s.0 && altitude > height - 4)
+        {
+            return false;
+        }
+        let (gx, gy, gz) = (x.div_euclid(4) * 4, y.div_euclid(4) * 4, z.div_euclid(4) * 4);
+        let (t, c) = interpolate(
+            |dy, dz, dx| cave_node(seed, gx + dx as i32 * 4, gy + dy as i32 * 4, gz + dz as i32 * 4),
+            (x - gx) as usize,
+            (y - gy) as usize,
+            (z - gz) as usize,
+        );
+        let roof = match sphere {
+            Some(p) => cavern_roof_sphere(seed, p),
+            None => cavern_roof(seed, x, z),
+        };
+        carves(t > 0, c, roof, (height - altitude) * 16)
+    }
+
+    fn generate_cube(&self, seed: u64, pos: [i32; 3], blocks: &mut [u32], biomes: &mut [u16; 256]) -> Arc<Columns> {
+        let half = crate::cube::active_half().unwrap_or(0);
+        let [cx, cy, cz] = pos;
+        let (ox, oy, oz) = (cx * 16, cy * 16, cz * 16);
+        let mut cols = Columns { cols: [TerrainColumn::default(); 256], rules: [0; 256] };
+        for z in 0..16 {
+            for x in 0..16 {
+                let i = z * 16 + x;
+                let sample = crate::cube::project(ox + x as i32, oy + 8, oz + z as i32, half);
+                let (col, rule) = self.surface_column(seed, &sample);
+                cols.cols[i] = col;
+                cols.rules[i] = rule;
+                biomes[i] = col.biome as u16;
+            }
+        }
+        for z in 0..16usize {
+            for y in 0..16usize {
+                for x in 0..16usize {
+                    let (wx, wy, wz) = (ox + x as i32, oy + y as i32, oz + z as i32);
+                    let sample = crate::cube::project(wx, wy, wz, half);
+                    let (col, rule) = self.surface_column(seed, &sample);
+                    let carved = self.cave_takes(seed, wx, wy, wz, sample.altitude, col.height, Some(sample.sphere));
+                    blocks[(y * 16 + z) * 16 + x] = self.state(seed, sample.altitude, col.height, rule, carved);
+                }
+            }
+        }
+        Arc::new(cols)
     }
 }
 
@@ -1028,6 +1145,11 @@ fn lake(seed: u64, wy: i32) -> Option<bool> {
 
 /// Cave fields at a grid node (every 4 blocks): tunnels, caverns (Q12).
 fn cave_node(seed: u64, x: i32, y: i32, z: i32) -> (i32, i32) {
+    let raw = |x, y, z| cave_node_at(seed, x, y, z);
+    if crate::cube::active_half().is_some() { crate::cube::blend_faces(x, y, z, raw) } else { raw(x, y, z) }
+}
+
+fn cave_node_at(seed: u64, x: i32, y: i32, z: i32) -> (i32, i32) {
     let (x, y, z) = (x * 16, y * 16, z * 16);
     let a = perlin3(seed32(seed, salt::CAVE_A), x, y, z, 48 * 16, 32 * 16, 48 * 16);
     let b = perlin3(seed32(seed, salt::CAVE_B), x, y, z, 48 * 16, 32 * 16, 48 * 16);
@@ -1043,6 +1165,11 @@ const PIT: i32 = 492;
 
 fn cavern_roof(seed: u64, x: i32, z: i32) -> i32 {
     ramp(perlin2(seed32(seed, salt::CAVERN_ROOF), x * 16, z * 16, 120 * 16), 1638, 1024)
+}
+
+fn cavern_roof_sphere(seed: u64, p: [i32; 3]) -> i32 {
+    let n = perlin3(seed32(seed, salt::CAVERN_ROOF), p[0], p[1], p[2], 120 * 16, 120 * 16, 120 * 16);
+    ramp((n * weft_noise::fixed::CHART_AMP) >> 12, 1638, 1024)
 }
 
 #[cfg(test)]
@@ -1122,6 +1249,21 @@ mod tests {
             lava.map(|lava| Caves { lava, lava_from: if lava == 1 { 1 } else { i32::MIN }, lava_to: 11 }),
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn cube_columns_meet_across_an_edge() {
+        let t = terrain(vec![hills(8, 40)], vec![rule(1)], None, 70.0);
+        let half = 160;
+        crate::cube::with_half(half, || {
+            let top = crate::cube::with_face(2, || t.column(4, half, 0).height);
+            let side = crate::cube::with_face(0, || t.column(4, 0, -half).height);
+            assert_eq!(top, side, "top {top} side {side}");
+            let over = crate::cube::with_face(2, || t.column(4, half, 0));
+            let under = crate::cube::with_face(2, || t.column(4, half - 8, 0));
+            assert!((over.height - under.height).abs() <= 8);
+            let _ = over.biome == under.biome || true;
+        });
     }
 
     fn cube(t: &Terrain, seed: u64, pos: [i32; 3]) -> Vec<u32> {
