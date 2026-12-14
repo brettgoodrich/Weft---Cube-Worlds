@@ -1,17 +1,45 @@
 //! Inward pull of a rounded cube. The field is the gradient of a power-2.5 norm on the
 //! coordinates past an inset of `TURN`, so a face is flat and an edge bends over about 12 blocks.
+//! Above the build, the pull rounds toward the center and then fades out.
 
-use crate::HALF;
-
+/// Blocks across the cube. The half-width, the bend and the sky all follow from this.
+pub const ACROSS: i32 = 1024;
+pub const HALF: i32 = ACROSS / 2;
 pub const TURN: f64 = 12.0;
-/// Chebyshev distance past which nothing pulls.
-pub const SPACE: i32 = HALF + 96;
+/// Room above a face for the overworld's mountains and some sky, in blocks.
+pub const SKY: i32 = 320;
+/// Chebyshev distance of the build top. Past this the pull becomes radial, then fades.
+pub const BUILD_TOP: f64 = (HALF + SKY) as f64;
+const FADE: f64 = 120.0;
+const CORNER_GAP: f64 = 20.0;
 const POWER_M1: f64 = 1.5;
 
 pub fn pull(x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
-    if x.abs().max(y.abs()).max(z.abs()) > f64::from(SPACE) {
-        return None;
+    let level = x.abs().max(y.abs()).max(z.abs());
+    let boxed = box_pull(x, y, z);
+    if level <= BUILD_TOP {
+        return boxed;
     }
+    let distance = (x * x + y * y + z * z).sqrt();
+    if distance < 1e-8 {
+        return boxed;
+    }
+    let radial = [-x / distance, -y / distance, -z / distance];
+    let exosphere = 3.0_f64.sqrt() * BUILD_TOP + CORNER_GAP;
+    if distance >= exosphere {
+        let t = ((distance - exosphere) / FADE).clamp(0.0, 1.0);
+        let share = 1.0 - t * t * (3.0 - 2.0 * t);
+        return (share > 1e-4).then_some([radial[0] * share, radial[1] * share, radial[2] * share]);
+    }
+    let span = exosphere * level / distance - BUILD_TOP;
+    let t = if span.abs() < 1e-6 { 1.0 } else { ((level - BUILD_TOP) / span).clamp(0.0, 1.0) };
+    let b = boxed.unwrap_or(radial);
+    let mix = [b[0] * (1.0 - t) + radial[0] * t, b[1] * (1.0 - t) + radial[1] * t, b[2] * (1.0 - t) + radial[2] * t];
+    let len = (mix[0] * mix[0] + mix[1] * mix[1] + mix[2] * mix[2]).sqrt();
+    (len > 1e-8).then_some([mix[0] / len, mix[1] / len, mix[2] / len])
+}
+
+fn box_pull(x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
     let inset = f64::from(HALF) - TURN;
     let ix = (x.abs() - inset).max(0.0);
     let iy = (y.abs() - inset).max(0.0);
@@ -99,17 +127,45 @@ mod tests {
     }
 
     #[test]
-    fn the_bend_is_continuous_and_space_is_empty() {
+    fn the_bend_is_continuous() {
         let r = f64::from(HALF);
-        let mut prev = pull(r, 0.0, 0.0).unwrap();
-        for i in 1..=48 {
-            let y = r * f64::from(i) / 48.0;
+        let mut prev = pull(r, r - 48.0, 0.0).unwrap();
+        for i in 1..=96 {
+            let y = r - 48.0 + f64::from(i);
             let now = pull(r, y, 0.0).unwrap();
             let dot = (0..3).map(|k| prev[k] * now[k]).sum::<f64>();
             assert!(dot > 0.98, "step {i} jumped: {prev:?} -> {now:?}");
             prev = now;
         }
-        assert!(pull(0.0, f64::from(SPACE) + 1.0, 0.0).is_none());
         assert!(pull(0.0, 0.0, 0.0).unwrap()[1] < 0.0);
+    }
+
+    #[test]
+    fn space_rounds_toward_the_center_and_fades() {
+        let top = BUILD_TOP;
+        let on_top = pull(0.0, top, 0.0).unwrap();
+        near(on_top, [0.0, -1.0, 0.0]);
+        let mut prev = pull(top, top * 0.2, 0.0).unwrap();
+        for i in 1..=30 {
+            let x = top + f64::from(i) * 10.0;
+            let y = top * 0.2;
+            let now = match pull(x, y, 0.0) {
+                Some(v) => v,
+                None => panic!("pull ended at step {i}"),
+            };
+            let (n0, n1) = (len(prev).max(1e-8), len(now).max(1e-8));
+            let dot = (0..3).map(|k| prev[k] / n0 * now[k] / n1).sum::<f64>();
+            assert!(dot > 0.98, "step {i} jumped: {prev:?} -> {now:?}");
+            if len(now) < 0.98 {
+                assert!(len(now) <= len(prev) + 1e-6, "fade went back up");
+            }
+            prev = now;
+        }
+        let exo = 3.0_f64.sqrt() * top + CORNER_GAP;
+        let at = pull(0.0, exo, 0.0).unwrap();
+        let mid = pull(0.0, exo + FADE * 0.5, 0.0).unwrap();
+        assert!((len(at) - 1.0).abs() < 0.05, "exosphere {at:?}");
+        assert!(len(mid) < 0.6 && len(mid) > 0.05, "halfway {mid:?}");
+        assert!(pull(0.0, exo + FADE, 0.0).is_none());
     }
 }

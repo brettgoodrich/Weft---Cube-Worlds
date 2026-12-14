@@ -1,43 +1,28 @@
-//! A small cube planet: six faces, a solid core, and gravity that bends around the edges.
+//! A cube planet: the overworld's terrain on all six faces, and gravity that bends over the edges.
 
 mod gravity;
 mod terrain;
 
-/// Half-size of the cube, in blocks. Faces sit about this far from the origin.
-pub const HALF: i32 = 96;
+pub use gravity::HALF;
 
+use base_api::dimensions::OVERWORLD;
 use base_api::sky_objects::{MOON, STARS, SUN};
 use weft_sdk::*;
 
 declare_mod!(deps: ["base"], init: init);
 
 static PLANET: Dimension = Dimension::named("planet");
-static TURF: Block = Block::named("turf");
 
 fn init(r: &mut Registry) {
-    r.block(&TURF)
-        .texture("base:dirt")
-        .top("base:grass_top")
-        .tint_kind(&tints::GRASS)
-        .sides("base:dirt")
-        .layer("base:grass_side_overlay")
-        .tint_kind(&tints::GRASS)
-        .sound_group("grass")
-        .hardness(0.6)
-        .mined_by("shovel", tool_tier::HAND)
-        .drops("base:dirt", 1)
-        .prop("face", ["up", "down", "north", "south", "west", "east"])
-        .states(|p, s| {
-            let dir = Dir::from_name(p.get("face")).unwrap_or(Dir::Up);
-            s.orientation(Orientation::up(dir))
-        });
+    // The build covers the cube, the terrain standing on it, and a margin of sky. Past that the
+    // pull fades. Cubes are 16 blocks.
+    let cubes = (gravity::BUILD_TOP as i32) / 16 + 4;
     r.dimension(&PLANET)
-        .bare()
-        .height_cubes(-16, 16)
-        .sky_above(16)
-        .spawn_point(terrain::spawn_block)
+        .height_cubes(-cubes, cubes)
+        .cube(HALF)
+        .terrain_of(&OVERWORLD)
         .down(|p| gravity::pull(p.x, p.y, p.z).map(|d| Vec3::new(d[0], d[1], d[2])))
-        .generator(terrain::fill);
+        .generator(terrain::core);
     r.sky_stars(&PLANET, &STARS).count(1500);
     r.sky_body(&PLANET, &SUN)
         .texture("base:sun")

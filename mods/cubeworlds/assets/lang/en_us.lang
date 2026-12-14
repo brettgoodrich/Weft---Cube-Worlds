@@ -1,3 +1,2 @@
 mod.cubeworlds.name = Cube Worlds
-mod.cubeworlds.description = A small cube planet.
-block.cubeworlds.turf = Grass
+mod.cubeworlds.description = A cube planet, using the overworld's terrain on every face.
