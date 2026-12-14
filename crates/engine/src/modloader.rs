@@ -745,6 +745,43 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
+    /// The game's own mods freeze together. A missing sound group fails here, before any window opens.
+    /// The test binary sits under `target/<profile>/build`; the game and its mod libraries sit in
+    /// `target/<profile>`.
+    #[test]
+    fn repo_mods_register() {
+        let weft = std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors().skip(1).find_map(|dir| {
+                let bin = dir.join(format!("weft{}", std::env::consts::EXE_SUFFIX));
+                let lib = dir.join(libloading::library_filename("cubeworlds"));
+                (bin.is_file() && lib.is_file()).then_some(bin)
+            })
+        });
+        let Some(weft) = weft else { return };
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if !root.join("mods").join("cubeworlds").is_dir() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("weft-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let out = tmp.join("models");
+        let run = tmp.join("run");
+        let done = std::process::Command::new(&weft)
+            .current_dir(&root)
+            .arg("export-models")
+            .arg(&out)
+            .arg("--run-dir")
+            .arg(&run)
+            .output()
+            .unwrap_or_else(|e| panic!("spawn {}: {e}", weft.display()));
+        let log = std::fs::read_to_string(run.join("logs").join("latest.log")).unwrap_or_default();
+        let text = format!("{}\n{}\n{log}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        assert!(done.status.success(), "content did not load:\n{text}");
+        assert!(log.contains("loaded mod cubeworlds"), "cubeworlds was not among the loaded mods:\n{log}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// One zip carries a library per system, and each system finds its own in it.
     #[test]
     fn a_zip_serves_every_system() {
