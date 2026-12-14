@@ -3,7 +3,7 @@
 //! Above the build, the pull rounds toward the center and then fades out.
 
 /// Blocks across the cube. The half-width, the bend and the sky all follow from this.
-pub const ACROSS: i32 = 1024;
+pub const ACROSS: i32 = 320;
 pub const HALF: i32 = ACROSS / 2;
 pub const TURN: f64 = 12.0;
 /// Room above a face for the overworld's mountains and some sky, in blocks.
