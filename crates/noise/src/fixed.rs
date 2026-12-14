@@ -7,8 +7,10 @@
 
 use std::cell::Cell;
 
+type ChartMap = fn(i32, i32) -> [i32; 3];
+
 thread_local! {
-    static CHART: Cell<Option<fn(i32, i32) -> [i32; 3]>> = const { Cell::new(None) };
+    static CHART: Cell<Option<ChartMap>> = const { Cell::new(None) };
 }
 
 /// `perlin3` scaled into the same range as `perlin2` (the ratio of their root-mean-squares).
