@@ -854,6 +854,9 @@ impl DimensionDef {
 
     /// Height and biome of column (`x`, `z`), generated or not.
     pub fn column(&self, seed: u64, x: i32, z: i32) -> Option<abi::TerrainColumn> {
+        if self.cube_half.is_some() && crate::cube::active_half().is_none() {
+            return None;
+        }
         if let Some(t) = &self.terrain {
             return Some(t.column(seed, x, z));
         }
@@ -863,6 +866,9 @@ impl DimensionDef {
 
     /// Whether caves took the surface block of column (`x`, `z`).
     pub fn carved(&self, seed: u64, x: i32, z: i32) -> bool {
+        if self.cube_half.is_some() && crate::cube::active_half().is_none() {
+            return false;
+        }
         self.terrain
             .as_ref()
             .is_some_and(|t| t.surface_carved(seed, x, z))
@@ -870,6 +876,9 @@ impl DimensionDef {
 
     /// The block the terrain leaves at the top of column (`x`, `z`), 0 if none.
     pub fn surface_block(&self, seed: u64, x: i32, z: i32) -> u32 {
+        if self.cube_half.is_some() && crate::cube::active_half().is_none() {
+            return 0;
+        }
         self.terrain
             .as_ref()
             .map_or(0, |t| t.surface_block(seed, x, z))
