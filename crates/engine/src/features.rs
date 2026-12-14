@@ -339,8 +339,21 @@ pub fn grid_site(
     cell: (i32, i32),
 ) -> Option<(IVec3, u32, u64, Transform)> {
     let Spread::Grid { spacing, chance } = f.spread else { return None };
-    let h = hash(seed ^ f.salt, cell.0 as i64, 0, cell.1 as i64);
+    let face = crate::cube::active_face();
+    let h = match face {
+        Some(face) => {
+            hash(seed ^ f.salt ^ (face as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03), cell.0 as i64, face as i64, cell.1 as i64)
+        }
+        None => hash(seed ^ f.salt, cell.0 as i64, 0, cell.1 as i64),
+    };
     let ((x, z), foot, random, transform) = grid_layout(c, f, cell, spacing, h);
+    if let Some(half) = def.cube_half.filter(|_| face.is_some()) {
+        let pad = foot.x.max(foot.z).max(f.reach[0]);
+        let limit = half - crate::cube::TURN - pad;
+        if x.abs() > limit || z.abs() > limit {
+            return None;
+        }
+    }
     let mid = (x + foot.x / 2, z + foot.z / 2);
     let col = def.column(seed, mid.0, mid.1)?;
     let fit = &f.fit;
@@ -732,6 +745,30 @@ pub fn steps_cells(shape: &crate::shape::Shape) -> Vec<IVec3> {
     out
 }
 
+fn face_grid_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, pos: IVec3, face: u8) -> Vec<Arc<Start>> {
+    let f = &def.features[fi];
+    let Some(spacing) = f.grid() else { return Vec::new() };
+    let o = pos * 16;
+    let mut span = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for (x, y, z) in [(o.x, o.y, o.z), (o.x + 15, o.y, o.z), (o.x, o.y + 15, o.z), (o.x, o.y, o.z + 15), (o.x + 15, o.y + 15, o.z + 15)] {
+        let (u, v) = crate::cube::chart_block(face, x, y, z);
+        span.0 = span.0.min(u);
+        span.1 = span.1.max(u);
+        span.2 = span.2.min(v);
+        span.3 = span.3.max(v);
+    }
+    let r = f.reach[0];
+    let mut out = Vec::new();
+    for cv in (span.2 - r).div_euclid(spacing)..=(span.3 + r).div_euclid(spacing) {
+        for cu in (span.0 - r).div_euclid(spacing)..=(span.1 + r).div_euclid(spacing) {
+            if let Some(s) = start_at(c, def, dim, seed, fi, (cu, cv)) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 fn grid_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, x: i32, z: i32) -> Vec<Arc<Start>> {
     let f = &def.features[fi];
     let Some(spacing) = f.grid() else { return Vec::new() };
@@ -942,13 +979,18 @@ pub struct CubeGen<'a> {
 
 impl Cells for CubeGen<'_> {
     fn bounds(&self) -> (IVec3, IVec3) {
-        (self.origin(), self.origin() + IVec3::splat(15))
+        if crate::cube::active_face().is_some() {
+            (IVec3::splat(i32::MIN / 4), IVec3::splat(i32::MAX / 4))
+        } else {
+            (self.origin(), self.origin() + IVec3::splat(15))
+        }
     }
     fn get(&self, p: IVec3) -> Option<u32> {
-        self.local(p).map(|i| self.blocks[i])
+        self.local(self.world_pos(p)).map(|i| self.blocks[i])
     }
     fn set(&mut self, p: IVec3, state: u32) {
-        let Some(i) = self.local(p) else { return };
+        let state = self.turned(state);
+        let Some(i) = self.local(self.world_pos(p)) else { return };
         self.generated.layouts.remove(&i);
         if self.blocks[i] != state {
             self.blocks[i] = state;
@@ -960,8 +1002,9 @@ impl Cells for CubeGen<'_> {
             }
         }
     }
-    fn add_part(&mut self, p: IVec3, part: crate::world::placement::Part) {
-        let Some(i) = self.local(p) else { return };
+    fn add_part(&mut self, p: IVec3, mut part: crate::world::placement::Part) {
+        part.state = self.turned(part.state);
+        let Some(i) = self.local(self.world_pos(p)) else { return };
         let layout = self.generated.layouts.entry(i).or_default();
         let mut parts: Vec<_> = layout.residents(self.blocks[i]).collect();
         if !parts.contains(&part) {
@@ -981,6 +1024,20 @@ impl<'a> CubeGen<'a> {
         self.pos * 16
     }
 
+    fn world_pos(&self, p: IVec3) -> IVec3 {
+        match (crate::cube::active_face(), self.def.cube_half) {
+            (Some(face), Some(half)) => IVec3::from_array(crate::cube::face_to_world(face, p.x, p.y, p.z, half)),
+            _ => p,
+        }
+    }
+
+    fn turned(&self, state: u32) -> u32 {
+        match crate::cube::active_face() {
+            Some(face) => self.c.turned_state(state, crate::cube::face_turn(face)),
+            None => state,
+        }
+    }
+
     fn local(&self, p: IVec3) -> Option<usize> {
         let l = p - self.origin();
         (l.cmpge(IVec3::ZERO).all() && l.cmplt(IVec3::splat(16)).all()).then(|| local_index(l))
@@ -991,15 +1048,18 @@ impl<'a> CubeGen<'a> {
         let (c, def, seed) = (self.c, self.def, self.seed);
         write_start(c, def, seed, start, self);
         for e in &start.extras {
-            if self.local(e.at.floor().as_ivec3()).is_some() {
-                self.generated.extras.push(e.clone());
+            let at = self.world_pos(e.at.floor().as_ivec3());
+            if self.local(at).is_some() {
+                let mut e = e.clone();
+                e.at = at.as_dvec3() + glam::DVec3::splat(0.5);
+                e.anchor = e.anchor.map(|p| self.world_pos(p));
+                self.generated.extras.push(e);
             }
         }
         let f = &def.features[start.feature];
-        if self.local(start.pos).is_some() && f.grid().is_some() {
-            self.generated
-                .placed
-                .push((f.id, start.pos, start.transform.0));
+        let at = self.world_pos(start.pos);
+        if self.local(at).is_some() && f.grid().is_some() {
+            self.generated.placed.push((f.id, at, start.transform.0));
         }
     }
 
@@ -1116,9 +1176,12 @@ pub fn place_before(
     before: u32,
 ) -> (bool, Generated) {
     let def = &c.dims[dim as usize];
+    if def.cube_half.is_some() && crate::cube::active_half().is_none() {
+        return crate::cube::with_half(def.cube_half.unwrap(), || place_before(c, dim, seed, pos, blocks, biomes, columns, before));
+    }
     let mut g = CubeGen::new(c, def, seed, pos, blocks);
-    let starts =
-        (before == u32::MAX && def.features.iter().any(|f| f.grid().is_some())).then(|| column_starts(c, def, dim, seed, pos.x, pos.z));
+    let starts = (def.cube_half.is_none() && before == u32::MAX && def.features.iter().any(|f| f.grid().is_some()))
+        .then(|| column_starts(c, def, dim, seed, pos.x, pos.z));
     let mut phase = None;
     let mut input = Vec::new();
     let mut input_biomes = *biomes;
@@ -1140,7 +1203,17 @@ pub fn place_before(
             }
         }
         match &f.spread {
+            Spread::PerCube { .. } if def.cube_half.is_some() => {}
             Spread::PerCube { .. } => g.per_cube(dim, fi, biomes),
+            Spread::Grid { .. } if def.cube_half.is_some() => {
+                for face in 0..6 {
+                    crate::cube::with_face(face, || {
+                        for s in face_grid_starts(c, def, dim, seed, fi, pos, face) {
+                            g.write_start(&s);
+                        }
+                    });
+                }
+            }
             Spread::Grid { .. } => {
                 let local;
                 let sites = match &starts {

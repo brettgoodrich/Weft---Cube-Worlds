@@ -610,6 +610,13 @@ impl DimSet {
 /// Open ground near 0, 0 on the dimension's columns: biomes tagged `spawn_biome` first, then
 /// any land above the sea, never where caves took the ground or in a scattered thing (trees).
 fn search_spawn(c: &Content, def: &crate::content::DimensionDef, dim: u32, seed: u64) -> Option<[i32; 3]> {
+    if let Some(half) = def.cube_half {
+        return crate::cube::with_half(half, || crate::cube::with_face(2, || search_spawn_at(c, def, dim, seed, half)));
+    }
+    search_spawn_at(c, def, dim, seed, 0)
+}
+
+fn search_spawn_at(c: &Content, def: &crate::content::DimensionDef, dim: u32, seed: u64, half: i32) -> Option<[i32; 3]> {
     def.column(seed, 0, 0)?;
     let sea = def.sea_level().unwrap_or(i32::MIN + 2);
     let preferred = c.components.id(abi::comp::SPAWN_BIOME);
@@ -629,11 +636,12 @@ fn search_spawn(c: &Content, def: &crate::content::DimensionDef, dim: u32, seed:
                 let a = k as f64 / 8.0 * std::f64::consts::TAU;
                 let (x, z) = ((r as f64 * 16.0 * a.cos()) as i32, (r as f64 * 16.0 * a.sin()) as i32);
                 if let Some(p) = good(x, z, prefer) {
-                    return Some(p);
+                    return Some(if half == 0 { p } else { crate::cube::face_to_world(2, p[0], p[1], p[2], half) });
                 }
             }
         }
     }
     let col = def.column(seed, 0, 0)?;
-    Some([0, col.height.max(def.sea_level().unwrap_or(col.height)), 0])
+    let p = [0, col.height.max(def.sea_level().unwrap_or(col.height)), 0];
+    Some(if half == 0 { p } else { crate::cube::face_to_world(2, p[0], p[1], p[2], half) })
 }

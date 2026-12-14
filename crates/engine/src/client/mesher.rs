@@ -115,18 +115,18 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, dim: u32) -> 
                 let i = pidx(x, y, z);
                 if let Some(layout) = n.extras.get(&i) {
                     for part in layout.residents(states[i]) {
-                        draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part);
+                        draw_block(c, n, ctm, &looks, &opaque, &mut mesh, dim, x, y, z, part);
                     }
                     for &part in &layout.covers {
                         let (owner, resident) = part.owner(glam::IVec3::new(x, y, z));
                         if (owner.cmplt(glam::IVec3::ZERO).any() || owner.cmpge(glam::IVec3::splat(16)).any())
                             && outside.insert((owner, resident))
                         {
-                            draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, part);
+                            draw_block(c, n, ctm, &looks, &opaque, &mut mesh, dim, x, y, z, part);
                         }
                     }
                 } else {
-                    draw_block(c, n, ctm, &looks, &opaque, &mut mesh, x, y, z, Part::aligned(states[i]));
+                    draw_block(c, n, ctm, &looks, &opaque, &mut mesh, dim, x, y, z, Part::aligned(states[i]));
                 }
             }
         }
@@ -139,6 +139,27 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, dim: u32) -> 
         stamp_up(c, dim, n.origin, &mut mesh);
     }
     mesh
+}
+
+fn local_up(c: &Content, dim: u32, origin: [i32; 3], x: i32, y: i32, z: i32) -> usize {
+    let Some(def) = c.dims.get(dim as usize) else { return 3 };
+    if def.down.is_none() && def.cube_half.is_none() {
+        return 3;
+    }
+    let p =
+        glam::DVec3::new(origin[0] as f64 + x as f64, origin[1] as f64 + y as f64, origin[2] as f64 + z as f64) + glam::DVec3::splat(0.5);
+    let down = c.gravity_at(dim, p).unwrap_or(glam::DVec3::NEG_Y);
+    let axis = crate::physics::gravity_axis(down).unwrap_or(glam::DVec3::NEG_Y);
+    crate::world::light::axis_index(-axis)
+}
+
+/// Model face drawn on world face `dir` so an unturned block's top follows local up.
+fn model_face(turn: weft_abi::Turn, up: usize, dir: usize) -> usize {
+    if turn != weft_abi::Turn::NONE || up == 3 {
+        return dir;
+    }
+    let east = if up < 2 { 3 } else { 1 };
+    weft_abi::Turn { east, up: up as u8 }.inverse().face(dir)
 }
 
 /// The nearest axis of local up, on the biome word, so outward faces take the bright shade.
@@ -180,6 +201,7 @@ fn draw_block(
     looks: &super::looks::Looks,
     opaque: &impl Fn(usize) -> bool,
     mesh: &mut Mesh,
+    dim: u32,
     x: i32,
     y: i32,
     z: i32,
@@ -227,6 +249,7 @@ fn draw_block(
         && let Some(cube) = crate::content::ModelBox::full_cube(boxes)
     {
         let textures = cube.textures;
+        let up = local_up(c, dim, n.origin, x, y, z);
         for dir in 0..6 {
             let [dx, dy, dz] = NORMALS[dir];
             let ni = pidx(x + dx, y + dy, z + dz);
@@ -234,17 +257,18 @@ fn draw_block(
                 continue;
             }
             let (ao, light) = corner_data(c, n, ctm, opaque, x, y, z, dir);
-            for (k, l) in face_layers(c, info, textures[dir] & face::TEX_MASK, dir)
+            let src = model_face(info.turn, up, dir);
+            for (k, l) in face_layers(c, info, textures[src] & face::TEX_MASK, dir)
                 .iter()
                 .enumerate()
             {
                 // Each layer connects by its own picture's rules.
-                let tex = ctm.resolve(c, n, x, y, z, dir, cube.turn[dir], l.tex, [0; 3]);
+                let tex = ctm.resolve(c, n, x, y, z, dir, cube.turn[src], l.tex, [0; 3]);
                 // All that is translucent is kept far to near as one list of quads.
                 if info.layer == RenderLayer::Translucent {
                     let corners = CORNERS[dir].map(|k| [(x + k[0]) as f32, (y + k[1]) as f32, (z + k[2]) as f32]);
                     let light: [u32; 4] = std::array::from_fn(|k| darker_by_ao(light[k], (ao >> (k * 2)) & 3));
-                    let rotated = |i: usize| (i + cube.turn[dir] as usize) % 4;
+                    let rotated = |i: usize| (i + cube.turn[src] as usize) % 4;
                     let corners = std::array::from_fn(|i| corners[rotated(i)]);
                     let light = std::array::from_fn(|i| light[rotated(i)]);
                     mesh.quads[RenderLayer::Translucent as usize].push(quad(corners, WHOLE, tex, biome, l.tint, light));
@@ -254,7 +278,7 @@ fn draw_block(
                         dir as u32,
                         ao,
                         l.tint as u32,
-                        cube.turn[dir] as u32,
+                        cube.turn[src] as u32,
                         tex,
                         biome,
                         light,
