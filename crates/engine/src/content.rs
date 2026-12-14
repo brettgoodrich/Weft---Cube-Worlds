@@ -1746,7 +1746,16 @@ impl Content {
         }
         let v = glam::DVec3::from(args.dir);
         let len2 = v.length_squared();
-        if len2 < 1e-12 { None } else { Some(v / len2.sqrt()) }
+        let len = len2.sqrt();
+        // A unit vector is a direction. A shorter one keeps its length, which is how much of the
+        // pull is left (it fades out past a cube world's build).
+        if len < 1e-6 {
+            None
+        } else if len >= 1.0 - 1e-4 {
+            Some(v / len)
+        } else {
+            Some(v)
+        }
     }
 }
 

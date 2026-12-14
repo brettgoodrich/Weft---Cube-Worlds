@@ -57,6 +57,8 @@ pub struct LocalPlayer {
     pub yaw: f32,
     pub pitch: f32,
     pub on_ground: bool,
+    /// Face axis the current fall left. The camera's up does not use this.
+    pub fall_face: Option<DVec3>,
     /// Touched the ground at any physics step since the last move sent: a quick re-jump can
     /// leave the ground before the next send, and the server would add up the falls.
     pub landed: bool,
@@ -1186,6 +1188,7 @@ impl Client {
                 yaw: 0.0,
                 pitch: 0.0,
                 on_ground: false,
+                fall_face: None,
                 landed: false,
                 jumped: false,
                 jump_cooldown: 0,
@@ -1839,8 +1842,9 @@ impl Client {
                 input.count_ticks(&mut self.key_ticks);
                 let flying = self.player.flying || self.player.noclip;
                 let sampled = c.gravity_at(world.dim, self.player.pos);
-                let down = sampled.unwrap_or(DVec3::NEG_Y);
-                let gravity = if sampled.is_none() { 0.0 } else { c.dims[world.dim as usize].gravity as f64 };
+                let strength = sampled.map(|v| v.length().min(1.0)).unwrap_or(0.0);
+                let down = sampled.map(|v| v.normalize()).unwrap_or(DVec3::NEG_Y);
+                let gravity = c.dims[world.dim as usize].gravity as f64 * strength;
                 let axis = physics::gravity_axis(down).unwrap_or(DVec3::NEG_Y);
                 let prev = physics::gravity_axis(self.player.down).unwrap_or(DVec3::NEG_Y);
                 if axis != prev {
@@ -4034,7 +4038,13 @@ fn advance_swing(swing: &mut Option<f32>, dt: f32) {
 use crate::physics::angle_diff;
 
 fn step_player_in_frame(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, gravity: f64, bodies: &[physics::Body]) {
-    let down = p.down;
+    let field = p.down;
+    let c = content();
+    let dims = p.dims();
+    let axis = physics::gravity_axis(field).unwrap_or(DVec3::NEG_Y);
+    let leaving = !p.on_ground && !p.flying && !p.noclip && p.fall_face.is_some_and(|f| f.dot(axis) <= 0.5);
+    let near = leaving && physics::ground_within(c, block, bodies, 0, p.pos, dims.half_width, dims.height, field);
+    let down = physics::movement_pull(p.on_ground, p.flying || p.noclip, &mut p.fall_face, field, near);
     let frame = physics::gravity_frame(down).filter(|_| p.forced.is_none());
     let pull = frame
         .map(|frame| frame.vector_to_local(down))

@@ -416,6 +416,47 @@ impl Transform {
     }
 }
 
+/// How far under an airborne body the ground still counts, along the field, before an edge
+/// may turn the pull. A stair of blocks at a bend is closer than this.
+pub const EDGE_GROUND_GAP: f64 = 3.0;
+
+/// The pull that moves a body. On the ground, and while a fall stays on the face it left or
+/// still has ground within [`EDGE_GROUND_GAP`] along `field`, this is that face's axis, so a
+/// bend does not slide it down the steps. The field itself turns the pull only in the air,
+/// after the face changes, with that gap clear. `face` is the face the fall started on.
+pub(crate) fn movement_pull(on_ground: bool, flying: bool, face: &mut Option<DVec3>, field: DVec3, ground_along: bool) -> DVec3 {
+    let axis = gravity_axis(field).unwrap_or(DVec3::NEG_Y);
+    if on_ground || flying || face.is_none() {
+        *face = Some(axis);
+        return axis;
+    }
+    let start = face.unwrap();
+    if start.dot(axis) > 0.5 || ground_along {
+        return start;
+    }
+    let len = field.length();
+    if len < 1e-8 { axis } else { field / len }
+}
+
+/// Whether solid ground lies within [`EDGE_GROUND_GAP`] of `feet` along `down`.
+pub fn ground_within(
+    c: &Content,
+    block: &impl Cells,
+    bodies: &[Body<'_>],
+    skip: u64,
+    feet: DVec3,
+    half_width: f64,
+    height: f64,
+    down: DVec3,
+) -> bool {
+    let len = down.length();
+    if len < 1e-8 {
+        return false;
+    }
+    let area = Aabb::around(feet, half_width, height).swept(down / len * EDGE_GROUND_GAP);
+    occupied(c, block, bodies, skip, area)
+}
+
 /// Nearest axis of `dir` (ties keep Y, then X, then Z). `None` when nothing pulls.
 pub(crate) fn gravity_axis(dir: DVec3) -> Option<DVec3> {
     let len2 = dir.length_squared();
@@ -2268,6 +2309,28 @@ mod knock_tests {
         let toward = stepped.normalize().dot(DVec3::NEG_X);
         assert!(toward > 0.05 && toward < 0.6, "{toward}");
         assert!(stepped.dot(DVec3::Y) > 0.7);
+    }
+
+    #[test]
+    fn grounded_edge_keeps_the_face_and_does_not_slide() {
+        let edge = DVec3::new(-1.0, 0.0, -1.0).normalize();
+        let mut face = None;
+        let pull = movement_pull(true, false, &mut face, edge, false);
+        let frame = gravity_frame(pull).unwrap();
+        let local = frame.vector_to_local(pull);
+        assert!((local - DVec3::NEG_Y).length() < 1e-9, "grounded pull {local}");
+        let (along, tangent) = gravity_tilt(local);
+        assert_eq!(along, 1.0);
+        assert_eq!(tangent, DVec3::ZERO);
+        let slid = gravity_frame(edge).unwrap().vector_to_local(edge);
+        assert!(gravity_tilt(slid).1.length() > 0.2, "the field itself would slide");
+        let mut face = Some(DVec3::NEG_Y);
+        let away = DVec3::new(-2.0, -0.4, 0.0).normalize();
+        let held = movement_pull(false, false, &mut face, away, true);
+        assert_eq!(held, DVec3::NEG_Y);
+        let turned = movement_pull(false, false, &mut face, away, false);
+        assert!((turned - away).length() < 1e-9);
+        assert_eq!(face, Some(DVec3::NEG_Y));
     }
 
     #[test]

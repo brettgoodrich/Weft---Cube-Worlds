@@ -18,6 +18,8 @@ pub struct Entity {
     pub yaw: f32,
     pub pitch: f32,
     pub on_ground: bool,
+    /// Face axis the current fall left, so an edge does not turn the pull until the ground is gone.
+    pub fall_face: Option<DVec3>,
     pub in_liquid: bool,
     /// The last move hit something sideways.
     pub blocked: bool,
@@ -297,6 +299,7 @@ impl Entity {
             strode: 0.0,
             stride: 0.0,
             on_ground: false,
+            fall_face: None,
             in_liquid: false,
             fall: 0.0,
             moved: 0.0,
@@ -1156,8 +1159,15 @@ pub fn step(
         e.moved = (e.vel.with_y(0.0) * DT).length() as f32;
         return out;
     }
-    let gravity = if down.is_none() { 0.0 } else { gravity };
-    let pull = down.unwrap_or(DVec3::NEG_Y);
+    let raw = down.unwrap_or(DVec3::NEG_Y);
+    let strength = if down.is_none() { 0.0 } else { raw.length().min(1.0) };
+    let field = if raw.length() < 1e-8 { DVec3::NEG_Y } else { raw.normalize() };
+    let gravity = gravity * strength;
+    let physics::Dims { half_width, height, .. } = e.dims(c);
+    let axis = physics::gravity_axis(field).unwrap_or(DVec3::NEG_Y);
+    let leaving = !e.on_ground && !e.flying && e.fall_face.is_some_and(|f| f.dot(axis) <= 0.5);
+    let near = leaving && physics::ground_within(c, block, bodies, e.id, e.pos, half_width, height, field);
+    let pull = physics::movement_pull(e.on_ground, e.flying, &mut e.fall_face, field, near);
     if let Some(frame) = physics::gravity_frame(pull) {
         return step_in_frame(c, e, gravity, pull, frame, block, bodies);
     }
