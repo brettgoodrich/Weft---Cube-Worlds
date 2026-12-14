@@ -177,7 +177,12 @@ pub mod shot {
     pub fn top_down(height: f32) -> Shot {
         Shot::new(&[cc::BODY, cc::HUD], move |a| {
             let e = v(a.eye);
-            a.out = CameraPose { pos: at([e[0], e[1] + height as f64, e[2]]), yaw: 0.0, pitch: -1.5707, ..CameraPose::DEFAULT };
+            a.out = CameraPose {
+                pos: at([e[0], e[1] + height as f64, e[2]]),
+                yaw: 0.0,
+                pitch: -std::f32::consts::FRAC_PI_2,
+                ..CameraPose::DEFAULT
+            };
         })
     }
 

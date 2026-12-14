@@ -410,6 +410,7 @@ impl Tables {
         errors: &mut Vec<String>,
         make: impl FnMut(&Entry, &mut Vec<String>) -> D,
     ) -> (Vec<D>, Names) {
+        #[allow(clippy::unit_return_expecting_ord)]
         self.bake_by(raw, kind, mod_name, errors, |_| (), make)
     }
 

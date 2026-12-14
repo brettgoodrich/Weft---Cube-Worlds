@@ -64,10 +64,12 @@ pub struct MenuCall {
 }
 
 impl MenuCall {
+    #[allow(clippy::mut_from_ref)]
     fn m(&self) -> &mut OpenMenu {
         unsafe { &mut *self.menu }
     }
 
+    #[allow(clippy::mut_from_ref)]
     fn d(&self) -> &mut Dim {
         unsafe { &mut *self.dim }
     }

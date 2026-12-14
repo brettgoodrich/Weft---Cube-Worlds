@@ -406,6 +406,7 @@ impl World {
     }
     /// An entity's component changed in place (a stack's is a value: `set_component`); changes
     /// are saved and synced like any other.
+    #[allow(clippy::mut_from_ref)]
     pub fn component_mut<T: Value>(&self, id: u64, c: &Component<T>) -> Option<&mut T> {
         let p = unsafe { (host().component)(self.raw(), id, c.id()) };
         (!p.is_null()).then(|| unsafe { &mut *(p as *mut T) })
