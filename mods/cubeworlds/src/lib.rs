@@ -16,7 +16,7 @@ static PLANET: Dimension = Dimension::named("planet");
 fn init(r: &mut Registry) {
     // The build covers the cube, the terrain standing on it, and a margin of sky. Past that the
     // pull fades. Cubes are 16 blocks.
-    let cubes = (gravity::BUILD_TOP as i32) / 16 + 4;
+    let cubes = (gravity::fade_end() as i32) / 16 + 1;
     r.dimension(&PLANET)
         .height_cubes(-cubes, cubes)
         .cube(HALF)

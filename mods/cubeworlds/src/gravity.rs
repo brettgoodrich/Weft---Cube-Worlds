@@ -12,6 +12,11 @@ pub const SKY: i32 = 320;
 pub const BUILD_TOP: f64 = (HALF + SKY) as f64;
 const FADE: f64 = 120.0;
 const CORNER_GAP: f64 = 20.0;
+
+/// Distance from the origin where the pull has finished fading, along the axis that reaches farthest.
+pub fn fade_end() -> f64 {
+    3.0_f64.sqrt() * BUILD_TOP + CORNER_GAP + FADE
+}
 const POWER_M1: f64 = 1.5;
 
 pub fn pull(x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
