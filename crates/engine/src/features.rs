@@ -1176,8 +1176,10 @@ pub fn place_before(
     before: u32,
 ) -> (bool, Generated) {
     let def = &c.dims[dim as usize];
-    if def.cube_half.is_some() && crate::cube::active_half().is_none() {
-        return crate::cube::with_half(def.cube_half.unwrap(), || place_before(c, dim, seed, pos, blocks, biomes, columns, before));
+    if let Some(half) = def.cube_half
+        && crate::cube::active_half().is_none()
+    {
+        return crate::cube::with_half(half, || place_before(c, dim, seed, pos, blocks, biomes, columns, before));
     }
     let mut g = CubeGen::new(c, def, seed, pos, blocks);
     let starts = (def.cube_half.is_none() && before == u32::MAX && def.features.iter().any(|f| f.grid().is_some()))

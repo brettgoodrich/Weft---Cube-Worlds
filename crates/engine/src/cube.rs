@@ -172,8 +172,8 @@ pub fn blend_faces(x: i32, y: i32, z: i32, mut noise: impl FnMut(i32, i32, i32) 
     let largest = ax[0].max(ax[1]).max(ax[2]);
     let mut sum = [0i64; 2];
     let mut weights = 0i64;
-    for axis in 0..3 {
-        let weight = BLEND - (largest - ax[axis]);
+    for (axis, &abs) in ax.iter().enumerate() {
+        let weight = BLEND - (largest - abs);
         if weight <= 0 {
             continue;
         }
@@ -251,7 +251,7 @@ fn project_to_surface(p: [i32; 3], half: i32) -> [i32; 3] {
         let face = dominant(p);
         let mut s = p;
         let axis = (face / 2) as usize;
-        s[axis] = if face % 2 == 0 { half * Q } else { -half * Q };
+        s[axis] = if face.is_multiple_of(2) { half * Q } else { -half * Q };
         return s;
     }
     let target = power((TURN * Q) as u64);
@@ -360,15 +360,15 @@ fn cobe(a: i32, b: i32) -> i32 {
     // Q20 throughout, back to Q12 at the end. Coefficients are the COBE fit, four decimals.
     let (a, b) = ((a as i128) << 8, (b as i128) << 8);
     let one = 1i128 << 20;
-    let a2 = a * a >> 20;
-    let b2 = b * b >> 20;
-    let a3 = a2 * a >> 20;
-    let a4 = a2 * a2 >> 20;
-    let b4 = b2 * b2 >> 20;
-    let a2b2 = a2 * b2 >> 20;
+    let a2 = (a * a) >> 20;
+    let b2 = (b * b) >> 20;
+    let a3 = (a2 * a) >> 20;
+    let a4 = (a2 * a2) >> 20;
+    let b4 = (b2 * b2) >> 20;
+    let a2b2 = (a2 * b2) >> 20;
     let lam = 759_168i128;
     let poly = (-98_671 * a2 + 28_941 * b2 - 65_326 * a4 + 42_887 * a2b2 + 35_861 * b4) >> 20;
-    let extra = (((one - a2) * a >> 20) * poly) >> 20;
+    let extra = ((((one - a2) * a) >> 20) * poly) >> 20;
     let linear = (lam * a + (one - lam) * a3) >> 20;
     ((linear + extra) >> 8).clamp(-4096, 4096) as i32
 }
